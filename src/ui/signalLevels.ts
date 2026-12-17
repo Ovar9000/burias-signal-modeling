@@ -5,6 +5,9 @@ export type SignalLevel = keyof typeof SIGNAL_LEVEL_COLORS;
 
 const rgb = (c: readonly [number, number, number]) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
 
+/** Map wash for areas with no signal. Barangay scores keep red for 0% coverage. */
+export const NO_SIGNAL_MAP_COLOR = [104, 114, 122] as const;
+
 /** Plain-language signal levels, in display order (best first). */
 export const SIGNAL_LEVELS: ReadonlyArray<{
   id: SignalLevel;
@@ -33,16 +36,18 @@ export const SIGNAL_LEVELS: ReadonlyArray<{
   {
     id: 'dead',
     label: 'No signal',
-    description: 'Blocked by hills or too far',
-    color: rgb(SIGNAL_LEVEL_COLORS.dead),
+    description: 'Grey ground: blocked by hills or too far',
+    // On the map, places without signal are a quiet grey wash over the ground
+    // (red over green terrain turns brown and reads like "Weak").
+    color: rgb(NO_SIGNAL_MAP_COLOR),
   },
 ];
 
 export const SIGNAL_COLOR: Record<SignalLevel, string> = {
-  strong: SIGNAL_LEVELS[0].color,
-  usable: SIGNAL_LEVELS[1].color,
-  outdoor: SIGNAL_LEVELS[2].color,
-  dead: SIGNAL_LEVELS[3].color,
+  strong: rgb(SIGNAL_LEVEL_COLORS.strong),
+  usable: rgb(SIGNAL_LEVEL_COLORS.usable),
+  outdoor: rgb(SIGNAL_LEVEL_COLORS.outdoor),
+  dead: rgb(SIGNAL_LEVEL_COLORS.dead),
 };
 
 /** Signal level for a single RSRP reading (dBm). */

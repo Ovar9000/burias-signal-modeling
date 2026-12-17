@@ -479,8 +479,8 @@ export function LeftPanel() {
                 value={basemapStyle}
                 onChange={(v) => setBasemapStyle(v)}
                 options={[
-                  { value: 'dark-topo', label: 'Chart' },
-                  { value: 'relief', label: 'Relief' },
+                  { value: 'relief', label: 'Terrain' },
+                  { value: 'dark-topo', label: 'Night chart' },
                   { value: 'satellite', label: 'Satellite' },
                 ]}
               />
@@ -506,6 +506,12 @@ export function LeftPanel() {
               onChange={(v) => setRfEnv({ terrainExaggeration: v })}
             />
 
+            <ToggleRow
+              label="Dramatic relief"
+              hint="Low sun, long ridge shadows and bare-rock steep slopes, to show how rugged the land is"
+              checked={rfEnv.dramaticRelief}
+              onChange={(v) => setRfEnv({ dramaticRelief: v })}
+            />
             <ToggleRow
               label="Topographic contour lines"
               hint="25 m ridges and 100 m index elevation lines"

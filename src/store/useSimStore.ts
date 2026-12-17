@@ -254,7 +254,7 @@ export const useSimStore = create<SimState>((set, get) => ({
 
   comparisonMode: 'after',
   splitPercent: 50,
-  basemapStyle: 'dark-topo',
+  basemapStyle: 'relief',
   activeCameraPresetId: 'san-pascual',
   cameraRequest: null,
 
@@ -293,10 +293,11 @@ export const useSimStore = create<SimState>((set, get) => ({
     combineMode: 'max-rsrp',
     rxHeightAglM: 1.5,
     earthKFactor: DEFAULT_K_FACTOR,
-    coverageRadiusKm: 28,
-    heatmapOpacity: 0.62,
-    terrainExaggeration: 2.4,
+    coverageRadiusKm: 40,
+    heatmapOpacity: 0.8,
+    terrainExaggeration: 2.0,
     showContours: true,
+    dramaticRelief: true,
   },
 
   backhaul: {

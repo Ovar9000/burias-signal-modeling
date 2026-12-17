@@ -91,6 +91,8 @@ export interface RFEnvironmentConfig {
   heatmapOpacity: number;
   terrainExaggeration: number;
   showContours: boolean;
+  /** Low sun, long ridge shadows and rock-toned steep slopes, to show how rugged the land is */
+  dramaticRelief: boolean;
 }
 
 export interface BackhaulEndpoint {

@@ -25,7 +25,15 @@ import {
   useSimStore,
 } from '../store/useSimStore';
 import type { ExistingTowerFeature, ProposedTower } from '../types/rf';
-import { buildReliefOverlay, buildTopographicContours } from './terrainVisuals';
+import {
+  buildTerrainField,
+  buildTopographicContours,
+  renderSignalTint,
+  renderTerrainBase,
+  renderTerrainShading,
+  type TerrainField,
+  type TerrainLook,
+} from './terrainVisuals';
 import { ThreeTowerLayer } from './ThreeTowerLayer';
 import { colorForCoveragePct } from '../ui/signalLevels';
 
@@ -230,7 +238,7 @@ function compositeSplitCoverage(
   after: CoverageResult,
   splitPercent: number,
   map: maplibregl.Map
-): string {
+): Float32Array {
   const width = after.width;
   const height = after.height;
   const splitX = (map.getCanvas().clientWidth * splitPercent) / 100;
@@ -263,8 +271,16 @@ function compositeSplitCoverage(
       }
     }
   }
-  return renderRsrpToDataUrl(blended, width, height, undefined, after.landMask);
+  return blended;
 }
+
+/** Map style -> terrain look used by the draped terrain, signal and shading rasters. */
+function lookForBasemap(style: string): TerrainLook {
+  return style === 'satellite' ? 'satellite' : style === 'dark-topo' ? 'night' : 'terrain';
+}
+
+/** Detailed elevation grid used only for drawing (~24 m per pixel over the coverage area). */
+const VISUAL_DEM_SIZE = { width: 2600, height: 2150 };
 
 const RF_COVERAGE_BOUNDS = {
   minLng: 122.74,
@@ -290,6 +306,9 @@ export function MapViewport() {
   const solveSeqRef = useRef(0);
   const mapLoadedRef = useRef(false);
   const [mapLoaded, setMapLoaded] = useState(false);
+  const terrainFieldRef = useRef<TerrainField | null>(null);
+  const [terrainFieldVersion, setTerrainFieldVersion] = useState(0);
+  const terrainUrlsRef = useRef<string[]>([]);
 
   const proposedTowers = useSimStore((s) => s.proposedTowers);
   const selectedTowerId = useSimStore((s) => s.selectedTowerId);
@@ -940,115 +959,95 @@ export function MapViewport() {
     });
 
     const isLight = uiTheme === 'light';
-    const showDarkTopo = basemapStyle === 'dark-topo' && !isLight;
-    const showLightTopo = basemapStyle === 'dark-topo' && isLight;
-    const showSat = basemapStyle === 'satellite';
+    const look = lookForBasemap(basemapStyle);
+    const setVis = (id: string, on: boolean) => {
+      if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    };
+    const setPaint = (id: string, prop: Parameters<maplibregl.Map['setPaintProperty']>[1], value: Parameters<maplibregl.Map['setPaintProperty']>[2]) => {
+      if (map.getLayer(id)) map.setPaintProperty(id, prop, value);
+    };
 
-    if (map.getLayer('ocean-bg')) {
-      map.setPaintProperty(
-        'ocean-bg',
-        'background-color',
-        isLight && basemapStyle !== 'satellite' ? '#d5e2ea' : '#071018'
-      );
+    // Base imagery. Terrain look: dimmed satellite gives real surroundings (mainland, open
+    // sea) around the drawn island. Night chart: Esri gray canvas. Satellite: full imagery.
+    setPaint('ocean-bg', 'background-color', isLight && look === 'night' ? '#d5e2ea' : '#071018');
+    setVis('dark-topo-layer', look === 'night' && !isLight);
+    setVis('light-topo-layer', look === 'night' && isLight);
+    setVis('satellite-layer', look !== 'night');
+    if (look === 'satellite') {
+      setPaint('satellite-layer', 'raster-brightness-max', 0.96);
+      setPaint('satellite-layer', 'raster-saturation', 0.05);
+      setPaint('satellite-layer', 'raster-contrast', 0.08);
+    } else {
+      setPaint('satellite-layer', 'raster-brightness-max', isLight ? 0.82 : 0.5);
+      setPaint('satellite-layer', 'raster-saturation', -0.35);
+      setPaint('satellite-layer', 'raster-contrast', 0);
     }
-    if (map.getLayer('dark-topo-layer')) {
-      map.setLayoutProperty('dark-topo-layer', 'visibility', showDarkTopo ? 'visible' : 'none');
-    }
-    if (map.getLayer('light-topo-layer')) {
-      map.setLayoutProperty('light-topo-layer', 'visibility', showLightTopo ? 'visible' : 'none');
-    }
-    if (map.getLayer('satellite-layer')) {
-      map.setLayoutProperty('satellite-layer', 'visibility', showSat ? 'visible' : 'none');
-    }
-    if (map.getLayer('burias-relief-layer')) {
-      const reliefOp =
-        basemapStyle === 'relief' ? 0.98 : showSat ? 0.25 : 0.92;
-      map.setPaintProperty('burias-relief-layer', 'raster-opacity', reliefOp);
-    }
-    if (map.getLayer('burias-microrelief-layer')) {
-      const microOp =
-        basemapStyle === 'relief' ? 0.92 : showSat ? 0.42 : 0.78;
-      map.setPaintProperty('burias-microrelief-layer', 'raster-opacity', microOp);
-    }
-    const contourVis = rfEnv.showContours ? 'visible' : 'none';
-    if (map.getLayer('burias-contours-minor')) {
-      map.setLayoutProperty('burias-contours-minor', 'visibility', contourVis);
-      map.setPaintProperty(
-        'burias-contours-minor',
-        'line-color',
-        isLight && !showSat ? 'rgba(16, 32, 46, 0.24)' : 'rgba(226, 240, 250, 0.30)'
-      );
-    }
-    if (map.getLayer('burias-contours-major')) {
-      map.setLayoutProperty('burias-contours-major', 'visibility', contourVis);
-      map.setPaintProperty(
-        'burias-contours-major',
-        'line-color',
-        isLight && !showSat ? 'rgba(146, 64, 14, 0.56)' : 'rgba(242, 206, 126, 0.72)'
-      );
-    }
-    if (map.getLayer('burias-peak-labels')) {
-      map.setLayoutProperty('burias-peak-labels', 'visibility', contourVis);
-      map.setPaintProperty(
-        'burias-peak-labels',
-        'text-color',
-        isLight && !showSat ? '#78350f' : '#f5d990'
-      );
-      map.setPaintProperty(
-        'burias-peak-labels',
-        'text-halo-color',
-        isLight && !showSat ? '#f8f5ed' : '#071018'
-      );
-    }
-    if (map.getLayer('burias-coastline-line')) {
-      map.setPaintProperty(
-        'burias-coastline-line',
-        'line-color',
-        isLight && !showSat ? 'rgba(14, 116, 144, 0.72)' : 'rgba(130, 224, 248, 0.85)'
-      );
-    }
-    if (map.getLayer('terrain-hillshade')) {
-      const exag =
-        basemapStyle === 'relief'
-          ? 0.92
-          : rfEnv.showContours
-          ? showSat
-            ? 0.45
-            : 0.72
-          : 0.28;
-      map.setPaintProperty('terrain-hillshade', 'hillshade-exaggeration', exag);
-      map.setPaintProperty(
-        'terrain-hillshade',
-        'hillshade-highlight-color',
-        isLight && !showSat ? '#ffffff' : '#b8d0e0'
-      );
-      map.setPaintProperty(
-        'terrain-hillshade',
-        'hillshade-shadow-color',
-        isLight && !showSat ? '#4b6478' : '#040a10'
-      );
-    }
+
+    // MapLibre's tile hillshade only matters outside the drawn island area.
+    setPaint('terrain-hillshade', 'hillshade-exaggeration', look === 'night' ? 0.45 : 0.2);
+    setPaint('terrain-hillshade', 'hillshade-highlight-color', isLight ? '#ffffff' : '#9fb4c2');
+    setPaint('terrain-hillshade', 'hillshade-shadow-color', isLight ? '#4b6478' : '#040a10');
+
+    const contourVis = rfEnv.showContours;
+    setVis('burias-contours-minor', contourVis);
+    setVis('burias-contours-major', contourVis);
+    setVis('burias-peak-labels', contourVis);
+    const contourStyle =
+      look === 'terrain'
+        ? {
+            minor: isLight ? 'rgba(70, 52, 30, 0.22)' : 'rgba(236, 226, 200, 0.16)',
+            major: isLight ? 'rgba(92, 58, 26, 0.5)' : 'rgba(246, 226, 178, 0.42)',
+            peak: isLight ? '#5b3a12' : '#f6e6c0',
+            halo: isLight ? '#f6f2e6' : '#0b1418',
+            coast: isLight ? 'rgba(255, 255, 255, 0.7)' : 'rgba(236, 248, 242, 0.5)',
+          }
+        : look === 'night'
+        ? {
+            minor: isLight ? 'rgba(16, 32, 46, 0.22)' : 'rgba(226, 240, 250, 0.22)',
+            major: isLight ? 'rgba(146, 64, 14, 0.5)' : 'rgba(242, 206, 126, 0.6)',
+            peak: isLight ? '#78350f' : '#f5d990',
+            halo: isLight ? '#f8f5ed' : '#071018',
+            coast: isLight ? 'rgba(14, 116, 144, 0.7)' : 'rgba(130, 224, 248, 0.75)',
+          }
+        : {
+            minor: 'rgba(255, 255, 255, 0.16)',
+            major: 'rgba(255, 236, 190, 0.45)',
+            peak: '#fff3d6',
+            halo: '#0b0f12',
+            coast: 'rgba(255, 255, 255, 0.35)',
+          };
+    setPaint('burias-contours-minor', 'line-color', contourStyle.minor);
+    setPaint('burias-contours-minor', 'line-width', 0.7);
+    setPaint('burias-contours-major', 'line-color', contourStyle.major);
+    setPaint('burias-contours-major', 'line-width', 1.1);
+    setPaint('burias-peak-labels', 'text-color', contourStyle.peak);
+    setPaint('burias-peak-labels', 'text-halo-color', contourStyle.halo);
+    setPaint('burias-coastline-line', 'line-color', contourStyle.coast);
+    setPaint('burias-coastline-line', 'line-width', look === 'night' ? 1.4 : 0.9);
+    setPaint('burias-relief-layer', 'raster-opacity', 1);
+    setPaint('burias-microrelief-layer', 'raster-opacity', 1);
     if (map.getLayer('rf-coverage-layer')) {
       map.setPaintProperty('rf-coverage-layer', 'raster-opacity', rfEnv.heatmapOpacity);
     }
+    // Atmospheric depth: hazy horizon so the 3D island sits in space instead of on black.
     try {
       map.setSky(
         isLight
           ? {
-              'sky-color': '#c7dae6',
-              'sky-horizon-blend': 0.5,
-              'horizon-color': '#eef2ee',
-              'horizon-fog-blend': 0.45,
-              'fog-color': '#dde8ee',
-              'fog-ground-blend': 0.18,
+              'sky-color': '#a9c9de',
+              'sky-horizon-blend': 0.55,
+              'horizon-color': '#eef3f2',
+              'horizon-fog-blend': 0.6,
+              'fog-color': '#d8e5ec',
+              'fog-ground-blend': 0.35,
             }
           : {
-              'sky-color': '#060d14',
-              'sky-horizon-blend': 0.48,
-              'horizon-color': '#112230',
-              'horizon-fog-blend': 0.52,
-              'fog-color': '#0b1824',
-              'fog-ground-blend': 0.22,
+              'sky-color': '#0b1826',
+              'sky-horizon-blend': 0.6,
+              'horizon-color': '#2a4458',
+              'horizon-fog-blend': 0.65,
+              'fog-color': '#132636',
+              'fog-ground-blend': 0.4,
             }
       );
     } catch {
@@ -1068,84 +1067,86 @@ export function MapViewport() {
     const map = mapRef.current;
     if (!map || !mapLoaded || !demGrid) return;
 
-    const contours = buildTopographicContours(demGrid, RF_COVERAGE_BOUNDS, 300, 260);
-    const contourSrc = map.getSource('burias-contours') as maplibregl.GeoJSONSource | undefined;
-    contourSrc?.setData(contours);
+    let cancelled = false;
+    // Tiles are already cached by the solver grid load, so this is mostly resampling.
+    loadDemGrid(RF_COVERAGE_BOUNDS, VISUAL_DEM_SIZE.width, VISUAL_DEM_SIZE.height, 12, {
+      bounds: BURIAS_ISLAND_HIRES_BOUNDS,
+      zoom: 13,
+    }).then((visualDem) => {
+      if (cancelled) return;
+      terrainFieldRef.current = buildTerrainField(visualDem);
+      setTerrainFieldVersion((v) => v + 1);
+      const contours = buildTopographicContours(visualDem, RF_COVERAGE_BOUNDS, 860, 712);
+      const contourSrc = map.getSource('burias-contours') as maplibregl.GeoJSONSource | undefined;
+      contourSrc?.setData(contours);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [mapLoaded, demGrid]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapLoaded || !demGrid) return;
+    const field = terrainFieldRef.current;
+    if (!map || !mapLoaded || !field) return;
+    let cancelled = false;
+    const look = lookForBasemap(basemapStyle);
 
-    const relief = buildReliefOverlay(demGrid, RF_COVERAGE_BOUNDS, 1400, 1220, uiTheme, 1.25);
-    if (!relief.baseReliefUrl) return;
-
-    const showSat = basemapStyle === 'satellite';
-
-    // 1. Base hypsometric relief + coastal bathymetry shelf (underneath RF heatmap)
-    const existingBase = map.getSource('burias-relief-src') as maplibregl.ImageSource | undefined;
-    if (existingBase) {
-      existingBase.updateImage({ url: relief.baseReliefUrl, coordinates: RF_IMAGE_COORDS });
-    } else {
-      map.addSource('burias-relief-src', {
-        type: 'image',
-        url: relief.baseReliefUrl,
-        coordinates: RF_IMAGE_COORDS,
-      });
-      const beforeLayer = map.getLayer('rf-coverage-layer')
-        ? 'rf-coverage-layer'
-        : map.getLayer('distance-rings-line')
-        ? 'distance-rings-line'
-        : undefined;
-      const reliefOp = basemapStyle === 'relief' ? 0.98 : showSat ? 0.25 : 0.92;
-      map.addLayer(
-        {
-          id: 'burias-relief-layer',
-          type: 'raster',
-          source: 'burias-relief-src',
-          paint: {
-            'raster-opacity': reliefOp,
-            'raster-fade-duration': 0,
-            'raster-resampling': 'linear',
-          },
-        },
-        beforeLayer
-      );
-    }
-
-    // 2. Transparent ridge-highlight & ravine-shadow micro-relief (draped ABOVE RF heatmap!)
-    if (relief.microReliefUrl) {
-      const existingMicro = map.getSource('burias-microrelief-src') as maplibregl.ImageSource | undefined;
-      if (existingMicro) {
-        existingMicro.updateImage({ url: relief.microReliefUrl, coordinates: RF_IMAGE_COORDS });
+    const upsert = (srcId: string, layerId: string, url: string, beforeId: string | undefined) => {
+      const existing = map.getSource(srcId) as maplibregl.ImageSource | undefined;
+      if (!url) {
+        if (map.getLayer(layerId)) map.setLayoutProperty(layerId, 'visibility', 'none');
+        return;
+      }
+      if (existing) {
+        existing.updateImage({ url, coordinates: RF_IMAGE_COORDS });
       } else {
-        map.addSource('burias-microrelief-src', {
-          type: 'image',
-          url: relief.microReliefUrl,
-          coordinates: RF_IMAGE_COORDS,
-        });
-        const beforeContour = map.getLayer('burias-coastline-line')
-          ? 'burias-coastline-line'
-          : map.getLayer('distance-rings-line')
-          ? 'distance-rings-line'
-          : undefined;
-        const microOp = basemapStyle === 'relief' ? 0.92 : showSat ? 0.42 : 0.78;
+        map.addSource(srcId, { type: 'image', url, coordinates: RF_IMAGE_COORDS });
         map.addLayer(
           {
-            id: 'burias-microrelief-layer',
+            id: layerId,
             type: 'raster',
-            source: 'burias-microrelief-src',
+            source: srcId,
             paint: {
-              'raster-opacity': microOp,
+              'raster-opacity': 1,
               'raster-fade-duration': 0,
               'raster-resampling': 'linear',
             },
           },
-          beforeContour
+          beforeId && map.getLayer(beforeId) ? beforeId : undefined
         );
       }
-    }
-  }, [mapLoaded, demGrid, uiTheme]);
+      map.setLayoutProperty(layerId, 'visibility', 'visible');
+    };
+
+    Promise.all([
+      renderTerrainBase(field, look, uiTheme, rfEnv.dramaticRelief),
+      renderTerrainShading(field, look, uiTheme, rfEnv.dramaticRelief),
+    ]).then(([baseUrl, shadeUrl]) => {
+      if (cancelled || !mapRef.current) {
+        [baseUrl, shadeUrl].forEach((u) => u.startsWith('blob:') && URL.revokeObjectURL(u));
+        return;
+      }
+      // 1. Ground + sea under the signal colors
+      upsert(
+        'burias-relief-src',
+        'burias-relief-layer',
+        baseUrl,
+        map.getLayer('rf-coverage-layer') ? 'rf-coverage-layer' : 'distance-rings-line'
+      );
+      // 2. Sun and valley shading above the signal colors, below lines and labels
+      upsert('burias-microrelief-src', 'burias-microrelief-layer', shadeUrl, 'burias-coastline-line');
+
+      // Free the previous images once MapLibre has the new ones.
+      const old = terrainUrlsRef.current;
+      terrainUrlsRef.current = [baseUrl, shadeUrl].filter((u) => u.startsWith('blob:'));
+      window.setTimeout(() => old.forEach((u) => URL.revokeObjectURL(u)), 4000);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mapLoaded, terrainFieldVersion, uiTheme, basemapStyle, rfEnv.dramaticRelief]);
 
   // 5. Sync filtered 300 km Existing Towers + Imported Verified Towers + Distance Rings
   useEffect(() => {
@@ -1193,13 +1194,21 @@ export function MapViewport() {
     opacity: number
   ) {
     if (!mapLoadedRef.current) return;
+    const field = terrainFieldRef.current;
+    const look = lookForBasemap(useSimStore.getState().basemapStyle);
     let url = '';
-    if (mode === 'before' && before) {
-      url = before.imageDataUrl;
-    } else if (mode === 'split' && before && after) {
-      url = compositeSplitCoverage(before, after, splitPct, map);
-    } else if (after) {
-      url = after.imageDataUrl;
+    if (mode === 'split' && before && after) {
+      const blended = compositeSplitCoverage(before, after, splitPct, map);
+      url = field
+        ? renderSignalTint(field, blended, after.width, after.height, look, after.width)
+        : renderRsrpToDataUrl(blended, after.width, after.height, undefined, after.landMask);
+    } else {
+      const res = mode === 'before' ? before : after;
+      if (res) {
+        url = field
+          ? renderSignalTint(field, res.rsrpGrid, res.width, res.height, look)
+          : res.imageDataUrl;
+      }
     }
     if (!url) return;
 
@@ -1345,7 +1354,16 @@ export function MapViewport() {
       splitPercent,
       rfEnv.heatmapOpacity
     );
-  }, [mapLoaded, comparisonMode, splitPercent, beforeCoverage, afterCoverage, rfEnv.heatmapOpacity]);
+  }, [
+    mapLoaded,
+    comparisonMode,
+    splitPercent,
+    beforeCoverage,
+    afterCoverage,
+    rfEnv.heatmapOpacity,
+    terrainFieldVersion,
+    basemapStyle,
+  ]);
 
   // 8. Recompute Backhaul & Fresnel Path Analysis whenever DEM, backhaul config, or target tower changes
   useEffect(() => {
