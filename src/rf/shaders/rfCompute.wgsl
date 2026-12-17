@@ -180,6 +180,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
       let openAreaLoss = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
       baseLoss = max(fsplDb, openAreaLoss);
+      if (isOverWater) {
+        // Plane-earth (two-ray) over open sea (matches calcPlaneEarthSeaLossDb)
+        let htSea = max(sec.txAmslM - rxGroundM, 1.0);
+        let hrSea = max(params.rxHeightAglM, 1.0);
+        baseLoss = max(fsplDb, 40.0 * log10f(distM) - 20.0 * log10f(htSea) - 20.0 * log10f(hrSea));
+      }
     }
 
     // Deygout terrain diffraction (matches calcTerrainDiffractionDb): dominant ridge, then the

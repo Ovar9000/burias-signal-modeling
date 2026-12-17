@@ -442,14 +442,18 @@ export function calcRsrpPerReOffsetDb(bandwidthMHz: number, isNr = false): numbe
  * open-area correction, using the effective base-station height above the receiver's ground.
  * Floored at free space. Terrain shadowing (diffraction) and vegetation are added separately.
  * This replaces the earlier "P.1812-style" model, which was plain free space and far too optimistic
- * for a phone held 1.5 m above the ground.
+ * for a phone held 1.5 m above the ground. Receivers over open water use the plane-earth sea model.
  */
 export function calcTerrainEmpiricalLossDb(
   distanceM: number,
   frequencyMHz: number,
   effectiveTxHeightM: number,
-  rxHeightAglM = 1.5
+  rxHeightAglM = 1.5,
+  isOverWater = false
 ): number {
+  if (isOverWater) {
+    return calcPlaneEarthSeaLossDb(distanceM, frequencyMHz, effectiveTxHeightM, rxHeightAglM);
+  }
   const fspl = calcFsplDb(distanceM, frequencyMHz);
   const d = Math.max(distanceM / 1000, 0.1);
   const f = Math.max(150, Math.min(frequencyMHz, 3800));
@@ -464,6 +468,29 @@ export function calcTerrainEmpiricalLossDb(
       : 46.3 + 33.9 * logF - 13.82 * Math.log10(hb) - aHm + distTerm;
   const open = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
   return Math.max(fspl, open);
+}
+
+/**
+ * Over-sea path loss (dB): two-ray plane-earth model, floored at free space.
+ *
+ * L = 40*log10(d) - 20*log10(h_tx) - 20*log10(h_rx), with heights above the sea surface.
+ * Hata's open-area correction comes from measurements over land and under-predicts signal over
+ * open water by roughly 4 dB at 850 MHz and 11 dB at 1800 MHz at 15-20 km. Over a calm sea the
+ * ground reflection dominates, which is what this model describes (the basis of ITU-R maritime
+ * planning). Earth curvature and coastal hills are still handled by the diffraction term.
+ * Reference: d = 17.5 km, h_tx = 80 m, h_rx = 1.5 m -> 128.14 dB (free space at 1800 MHz is 122.4 dB).
+ */
+export function calcPlaneEarthSeaLossDb(
+  distanceM: number,
+  frequencyMHz: number,
+  txHeightAboveSeaM: number,
+  rxHeightAboveSeaM = 1.5
+): number {
+  const d = Math.max(distanceM, 1);
+  const ht = Math.max(txHeightAboveSeaM, 1);
+  const hr = Math.max(rxHeightAboveSeaM, 1);
+  const twoRay = 40 * Math.log10(d) - 20 * Math.log10(ht) - 20 * Math.log10(hr);
+  return Math.max(calcFsplDb(d, frequencyMHz), twoRay);
 }
 
 /** Number of terrain samples along a path: roughly one per 50 m (DEM spacing), 16..160. */
@@ -482,7 +509,8 @@ export function calcModelBaseLossDb(
   frequencyMHz: number,
   txHeightAglM: number,
   rxHeightAglM: number,
-  effectiveTxHeightM: number = txHeightAglM
+  effectiveTxHeightM: number = txHeightAglM,
+  isOverWater = false
 ): number {
   const distKm = Math.max(distanceM / 1000, 0.05);
   const fspl = calcFsplDb(distanceM, frequencyMHz);
@@ -501,6 +529,12 @@ export function calcModelBaseLossDb(
     default:
       return fspl + (distKm > 20 ? 0.12 * (distKm - 20) : 0);
     case 'terrain-empirical':
-      return calcTerrainEmpiricalLossDb(distanceM, frequencyMHz, effectiveTxHeightM, rxHeightAglM);
+      return calcTerrainEmpiricalLossDb(
+        distanceM,
+        frequencyMHz,
+        effectiveTxHeightM,
+        rxHeightAglM,
+        isOverWater
+      );
   }
 }

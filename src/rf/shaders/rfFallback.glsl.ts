@@ -164,6 +164,12 @@ void main() {
         : 46.3 + 33.9 * logF - 13.82 * log10f(hb) - aHm + distTerm;
       float openAreaLoss = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
       baseLoss = max(fsplDb, openAreaLoss);
+      if (isOverWater) {
+        // Plane-earth (two-ray) over open sea (matches calcPlaneEarthSeaLossDb)
+        float htSea = max(sA.z - rxGroundM, 1.0);
+        float hrSea = max(uRxHeightAglM, 1.0);
+        baseLoss = max(fsplDb, 40.0 * log10f(distM) - 20.0 * log10f(htSea) - 20.0 * log10f(hrSea));
+      }
     }
 
     // Deygout terrain diffraction (matches calcTerrainDiffractionDb), ~1 sample per 50 m

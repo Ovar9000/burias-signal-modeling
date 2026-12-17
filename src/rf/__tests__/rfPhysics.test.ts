@@ -13,6 +13,7 @@ import {
   calcSectorAntennaGainDb,
   calcTerrainDiffractionDb,
   calcTerrainEmpiricalLossDb,
+  calcPlaneEarthSeaLossDb,
   diffractionSampleCount,
   combinePowerDbm,
   dbmToMw,
@@ -268,6 +269,21 @@ describe('Coverage realism (RSRP definition, terrain-aware loss)', () => {
     expect(calcTerrainEmpiricalLossDb(5000, 1800, 10, 1.5)).toBeGreaterThan(
       calcTerrainEmpiricalLossDb(5000, 1800, 80, 1.5)
     );
+  });
+
+  it('over open sea uses the two-ray plane-earth model: 17.5 km, 80 m mast, 1.5 m receiver = 128.14 dB', () => {
+    expect(calcPlaneEarthSeaLossDb(17500, 1800, 80, 1.5)).toBeCloseTo(128.14, 1);
+    expect(calcTerrainEmpiricalLossDb(17500, 1800, 80, 1.5, true)).toBeCloseTo(128.14, 1);
+    // Close in, before the two-ray breakpoint, it never beats free space
+    expect(calcPlaneEarthSeaLossDb(300, 1800, 80, 1.5)).toBeCloseTo(calcFsplDb(300, 1800), 6);
+  });
+
+  it('sea paths lose less than the land open-area model, more so at higher frequency', () => {
+    const gap = (f: number) =>
+      calcTerrainEmpiricalLossDb(17500, f, 80, 1.5) - calcTerrainEmpiricalLossDb(17500, f, 80, 1.5, true);
+    expect(gap(850)).toBeGreaterThan(2);
+    expect(gap(1800)).toBeGreaterThan(gap(850));
+    expect(gap(1800)).toBeLessThan(15);
   });
 
   it('samples terrain about every 50 m so narrow ridges are not skipped', () => {

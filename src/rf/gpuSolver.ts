@@ -109,7 +109,7 @@ export function referenceSignalEirpDbm(tower: ProposedTower, sectorGainDbi: numb
   const band = getBandPreset(tower.bandId);
   const isNr = tower.bandId.startsWith('nr-');
   const reOffset = calcRsrpPerReOffsetDb(band.typicalBandwidthMHz, isNr);
-  const planningMarginDb = Math.max(0, tower.fadeMarginDb ?? 10);
+  const planningMarginDb = Math.max(0, tower.fadeMarginDb ?? 6);
   return tower.txPowerDbm - tower.feederLossDb + sectorGainDbi - reOffset - planningMarginDb;
 }
 
@@ -775,7 +775,8 @@ export class GpuRfSolver {
             t.frequencyMHz,
             t.heightAglM,
             env.rxHeightAglM,
-            txAmsl - rxGround
+            txAmsl - rxGround,
+            isWater
           );
           let diffLoss = 0;
           if (env.diffractionEnabled && distM > 120) {
