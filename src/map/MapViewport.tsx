@@ -3,7 +3,7 @@ import * as maplibregl from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { BURIAS_BARANGAYS } from '../data/barangays';
-import { CAMERA_PRESETS } from '../data/presets';
+import { CAMERA_PRESETS, STANDARD_SITE } from '../data/presets';
 import { analyzeBackhaulLink } from '../rf/backhaul';
 import { BURIAS_CENTER } from '../rf/constants';
 import {
@@ -129,8 +129,21 @@ function buildDistanceRingsGeoJson(): GeoJSON.FeatureCollection {
  * coverage benchmark AND 3D baseline tower rendering.
  * Models the 3 verified inland San Pascual Poblacion towers (Globe 4G LTE, Smart 4G LTE, Smart 3G)
  * plus Claveria Poblacion — matching mcc515_300km.geojson with zero hallucinated coastal/Laurente pins.
+ *
+ * Radio settings are standard macro-site values (STANDARD_SITE in data/presets.ts), since the operators'
+ * exact settings are not public; proposed towers default to the same setup. The 850 MHz layer uses
+ * 20 W (43 dBm) and a direction-averaged 12 dBi (real panels ~15.5 dBi, directions unknown).
+ * Checked against field reports: low-data signal on the ferry out to ~16-19 km at sea (model: ~21 km),
+ * and no service in Laurente, Makahoy or San Rafael (blocked by the hills).
  */
 function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
+  const STANDARD_1800 = {
+    bandId: STANDARD_SITE.bandId,
+    freqMHz: STANDARD_SITE.frequencyMHz,
+    txPowerDbm: STANDARD_SITE.txPowerDbm,
+    gainDbi: STANDARD_SITE.antenna.gainDbi,
+    vbwDeg: STANDARD_SITE.antenna.verticalBeamwidthDeg,
+  };
   const sites = [
     {
       id: 'existing-sp-globe-lte',
@@ -138,10 +151,7 @@ function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
       lng: 122.98177,
       lat: 13.13096,
       heightAglM: 28,
-      bandId: 'lte-b3-1800',
-      freqMHz: 1800,
-      txPowerDbm: 40,
-      gainDbi: 13.0,
+      ...STANDARD_1800,
       color: '#38bdf8',
     },
     {
@@ -150,10 +160,7 @@ function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
       lng: 122.98409,
       lat: 13.12852,
       heightAglM: 30,
-      bandId: 'lte-b3-1800',
-      freqMHz: 1800,
-      txPowerDbm: 40,
-      gainDbi: 13.0,
+      ...STANDARD_1800,
       color: '#34d399',
     },
     {
@@ -164,8 +171,9 @@ function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
       heightAglM: 25,
       bandId: 'lte-b5-850',
       freqMHz: 850,
-      txPowerDbm: 39,
+      txPowerDbm: 43,
       gainDbi: 12.0,
+      vbwDeg: 12,
       color: '#10b981',
     },
     {
@@ -174,10 +182,7 @@ function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
       lng: 123.2457,
       lat: 12.9029,
       heightAglM: 32,
-      bandId: 'lte-b3-1800',
-      freqMHz: 1800,
-      txPowerDbm: 41,
-      gainDbi: 13.0,
+      ...STANDARD_1800,
       color: '#94a3b8',
     },
   ];
@@ -192,10 +197,10 @@ function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
     bandId: s.bandId,
     frequencyMHz: s.freqMHz,
     txPowerDbm: s.txPowerDbm,
-    feederLossDb: 2.5,
+    feederLossDb: STANDARD_SITE.feederLossDb,
     mimoGainDb: 0,
     rxSensitivityDbm: -110,
-    fadeMarginDb: 10,
+    fadeMarginDb: STANDARD_SITE.fadeMarginDb,
     typhoonExposureNote: '',
     sectors: [
       {
@@ -203,10 +208,10 @@ function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
         label: 'Existing Baseline',
         azimuthDeg: 0,
         horizontalBeamwidthDeg: 360,
-        verticalBeamwidthDeg: 14,
+        verticalBeamwidthDeg: s.vbwDeg,
         gainDbi: s.gainDbi,
-        mechanicalTiltDeg: 1,
-        electricalTiltDeg: 2,
+        mechanicalTiltDeg: STANDARD_SITE.antenna.mechanicalTiltDeg,
+        electricalTiltDeg: STANDARD_SITE.antenna.electricalTiltDeg,
         enabled: true,
       },
     ],

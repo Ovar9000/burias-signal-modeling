@@ -2,8 +2,10 @@ import { create } from 'zustand';
 import {
   CAMERA_PRESETS,
   createSectorPreset,
+  createStandardSiteSectors,
   DONOR_SITE_PRESETS,
   getBandPreset,
+  STANDARD_SITE,
   type CameraPreset,
 } from '../data/presets';
 import { DEFAULT_K_FACTOR } from '../rf/constants';
@@ -172,6 +174,17 @@ export interface SimState {
   ) => void;
 }
 
+/** Standard radio fields shared by every proposed tower (same equipment as the existing sites). */
+const STANDARD_RADIO = {
+  bandId: STANDARD_SITE.bandId,
+  frequencyMHz: STANDARD_SITE.frequencyMHz,
+  txPowerDbm: STANDARD_SITE.txPowerDbm,
+  feederLossDb: STANDARD_SITE.feederLossDb,
+  mimoGainDb: 0,
+  rxSensitivityDbm: STANDARD_SITE.rxSensitivityDbm,
+  fadeMarginDb: STANDARD_SITE.fadeMarginDb,
+} as const;
+
 const INITIAL_TOWERS: ProposedTower[] = [
   {
     id: 'tower-alpha',
@@ -179,51 +192,11 @@ const INITIAL_TOWERS: ProposedTower[] = [
     lng: 123.0055,
     lat: 13.1165,
     groundElevationM: 148,
-    heightAglM: 45,
+    heightAglM: STANDARD_SITE.heightAglM,
     structureType: 'lattice',
-    bandId: 'lte-b28-700',
-    frequencyMHz: 700,
-    txPowerDbm: 43,
-    feederLossDb: 1.5,
-    mimoGainDb: 3.0,
-    rxSensitivityDbm: -115,
-    fadeMarginDb: 10,
+    ...STANDARD_RADIO,
     typhoonExposureNote: 'Coastal ridge >140 m AMSL: specify 240 kph (NSCP Zone 1) self-supporting lattice + hot-dip galvanized marine coating.',
-    sectors: [
-      {
-        id: 'alpha-sec-1',
-        label: 'NW Poblacion / Sombrero',
-        azimuthDeg: 290,
-        horizontalBeamwidthDeg: 65,
-        verticalBeamwidthDeg: 10,
-        gainDbi: 16.0,
-        mechanicalTiltDeg: 1,
-        electricalTiltDeg: 3,
-        enabled: true,
-      },
-      {
-        id: 'alpha-sec-2',
-        label: 'NE Laurente / Animasola / Cueva',
-        azimuthDeg: 45,
-        horizontalBeamwidthDeg: 65,
-        verticalBeamwidthDeg: 10,
-        gainDbi: 16.0,
-        mechanicalTiltDeg: 1,
-        electricalTiltDeg: 3,
-        enabled: true,
-      },
-      {
-        id: 'alpha-sec-3',
-        label: 'South San Pedro / Dangcalan',
-        azimuthDeg: 165,
-        horizontalBeamwidthDeg: 65,
-        verticalBeamwidthDeg: 10,
-        gainDbi: 16.0,
-        mechanicalTiltDeg: 1,
-        electricalTiltDeg: 2,
-        enabled: true,
-      },
-    ],
+    sectors: createStandardSiteSectors('alpha-sec'),
     enabled: true,
     show3DLobes: true,
     color: '#ffffff',
@@ -234,17 +207,11 @@ const INITIAL_TOWERS: ProposedTower[] = [
     lng: 123.0425,
     lat: 13.0385,
     groundElevationM: 210,
-    heightAglM: 50,
+    heightAglM: STANDARD_SITE.heightAglM,
     structureType: 'monopole',
-    bandId: 'lte-b28-700',
-    frequencyMHz: 700,
-    txPowerDbm: 43,
-    feederLossDb: 1.5,
-    mimoGainDb: 3.0,
-    rxSensitivityDbm: -115,
-    fadeMarginDb: 10,
+    ...STANDARD_RADIO,
     typhoonExposureNote: 'Inland spine crest: off-grid solar + LiFePO4 battery backup recommended due to MASELCO feeder outages.',
-    sectors: createSectorPreset('macro-3x120', 16.0, 'bravo-sec'),
+    sectors: createStandardSiteSectors('bravo-sec'),
     enabled: true,
     show3DLobes: false,
     color: '#38d9f5',
@@ -446,27 +413,20 @@ export const useSimStore = create<SimState>((set, get) => ({
     set((s) => {
       const idx = s.proposedTowers.length + 1;
       const id = `tower-${Date.now().toString(36)}`;
-      const band = getBandPreset('lte-b28-700');
       const newTower: ProposedTower = {
         id,
         name: `Proposed Site ${idx}`,
         lng,
         lat,
         groundElevationM: Math.round(groundElevationM),
-        heightAglM: 45,
+        heightAglM: STANDARD_SITE.heightAglM,
         structureType: 'lattice',
-        bandId: band.id,
-        frequencyMHz: band.frequencyMHz,
-        txPowerDbm: band.defaultTxPowerDbm,
-        feederLossDb: band.defaultFeederLossDb,
-        mimoGainDb: 3.0,
-        rxSensitivityDbm: band.defaultRxSensitivityDbm,
-        fadeMarginDb: 10,
+        ...STANDARD_RADIO,
         typhoonExposureNote:
           groundElevationM > 120
             ? 'Elevated ridge site: typhoon wind exposure (240 kph lattice spec recommended).'
             : 'Coastal / lowland site: check storm surge elevation & salt-spray galvanizing.',
-        sectors: createSectorPreset('macro-3x120', band.defaultGainDbi, `${id}-s`),
+        sectors: createStandardSiteSectors(`${id}-s`),
         enabled: true,
         show3DLobes: true,
         color: TOWER_COLORS[(idx - 1) % TOWER_COLORS.length],
@@ -581,7 +541,11 @@ export const useSimStore = create<SimState>((set, get) => ({
       const t = s.proposedTowers.find((x) => x.id === towerId);
       if (!t) return s;
       const band = getBandPreset(t.bandId);
-      const nextSectors = createSectorPreset(preset, band.defaultGainDbi, `${towerId}-p`);
+      // "All round" on the standard band restores the same antenna as the existing towers.
+      const nextSectors =
+        preset === 'omni' && t.bandId === STANDARD_SITE.bandId
+          ? createStandardSiteSectors(`${towerId}-p`)
+          : createSectorPreset(preset, band.defaultGainDbi, `${towerId}-p`);
       return {
         proposedTowers: s.proposedTowers.map((x) =>
           x.id === towerId ? { ...x, sectors: nextSectors } : x

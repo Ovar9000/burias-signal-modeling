@@ -105,7 +105,7 @@ export function LeftPanel() {
 
   const bandHint: Record<string, string> = {
     'lte-b28-700': 'Reaches farthest and through trees. Best for rural areas.',
-    'lte-b3-1800': 'Medium reach, more capacity than 700 MHz.',
+    'lte-b3-1800': 'Same equipment as the towers already in Poblacion (default).',
     'nr-n78-3500': 'Fastest data, but short reach. Best in town centres.',
   };
 

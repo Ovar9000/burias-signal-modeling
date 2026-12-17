@@ -138,6 +138,48 @@ export const RF_BAND_PRESETS: RFBandPreset[] = [
   },
 ];
 
+/**
+ * Radio setup of a standard rural macro site, matching the towers already operating in Poblacion.
+ * Used for the existing-tower baseline AND as the default for every proposed tower, so "new tower"
+ * predictions assume ordinary LTE equipment, not premium 5G or high-power gear.
+ *
+ * - LTE 1800 MHz (band 3), 20 MHz carrier, 40 W (46 dBm) per port, 2 dB jumper loss.
+ * - Three ~17 dBi sector panels in reality; drawn as one all-round antenna at the gain averaged
+ *   over direction (13.5 dBi), since sector directions of the real sites are unknown.
+ * - 6 dB planning margin: signal at the edge of the drawn area is good about 75% of the time
+ *   (location spread ~8 dB), the usual basis for published coverage maps.
+ * - 30 m tower, similar to the existing Poblacion structures.
+ */
+export const STANDARD_SITE = {
+  bandId: 'lte-b3-1800',
+  frequencyMHz: 1800,
+  txPowerDbm: 46,
+  feederLossDb: 2,
+  fadeMarginDb: 6,
+  heightAglM: 30,
+  rxSensitivityDbm: -110,
+  antenna: {
+    horizontalBeamwidthDeg: 360,
+    verticalBeamwidthDeg: 7,
+    gainDbi: 13.5,
+    mechanicalTiltDeg: 1,
+    electricalTiltDeg: 2,
+  },
+} as const;
+
+/** The single all-round antenna of a standard site. */
+export function createStandardSiteSectors(idPrefix: string): SectorAntenna[] {
+  return [
+    {
+      id: `${idPrefix}-omni`,
+      label: 'All-round antenna',
+      azimuthDeg: 0,
+      ...STANDARD_SITE.antenna,
+      enabled: true,
+    },
+  ];
+}
+
 export function getBandPreset(bandId: string): RFBandPreset {
   return RF_BAND_PRESETS.find((b) => b.id === bandId) ?? RF_BAND_PRESETS[0];
 }
