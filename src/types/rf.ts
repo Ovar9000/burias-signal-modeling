@@ -1,0 +1,195 @@
+export type CarrierName = 'Globe' | 'Smart' | 'DITO' | 'Custom';
+export type RadioTech = '2G' | '3G' | '4G LTE' | '5G NR';
+export type VerificationStatus = 'estimated' | 'verified';
+
+export type TowerStructureType = 'lattice' | 'monopole' | 'guyed';
+export type SectorPresetType = 'omni' | 'macro-3x120' | 'highcap-4x90' | 'narrow-30' | 'narrow-60';
+
+export type PropagationModelId = 'fspl' | 'hata-rural' | 'cost231-hata' | 'terrain-empirical';
+export type RainConditionId = 'clear' | 'shower' | 'monsoon' | 'typhoon';
+export type FoliagePresetId = 'open-shore' | 'mixed-island' | 'dense-coconut';
+export type CombineMode = 'max-rsrp' | 'sum-mw';
+export type BackhaulMode = 'ptp-microwave' | 'multi-hop' | 'leo-fiber-compare';
+export type AppMode = 'engineer' | 'lgu';
+
+export interface RFBandPreset {
+  id: string;
+  label: string;
+  shortLabel: string;
+  frequencyMHz: number;
+  category: 'cellular' | 'wisp-backhaul';
+  defaultTxPowerDbm: number;
+  defaultFeederLossDb: number;
+  defaultGainDbi: number;
+  defaultRxSensitivityDbm: number;
+  typicalBandwidthMHz: number;
+  notes: string;
+}
+
+export interface SectorAntenna {
+  id: string;
+  label: string;
+  azimuthDeg: number; // 0 = North, clockwise 0..360
+  horizontalBeamwidthDeg: number; // 3 dB HPBW; 360 = omni
+  verticalBeamwidthDeg: number; // 3 dB VPBW
+  gainDbi: number;
+  mechanicalTiltDeg: number; // positive = downtilt
+  electricalTiltDeg: number; // positive = downtilt
+  enabled: boolean;
+}
+
+export interface ProposedTower {
+  id: string;
+  name: string;
+  lng: number;
+  lat: number;
+  groundElevationM: number; // AMSL sampled from DEM
+  heightAglM: number; // 15..80 m
+  structureType: TowerStructureType;
+  bandId: string;
+  frequencyMHz: number;
+  txPowerDbm: number;
+  feederLossDb: number;
+  mimoGainDb: number;
+  rxSensitivityDbm: number;
+  fadeMarginDb: number;
+  typhoonExposureNote: string;
+  sectors: SectorAntenna[];
+  enabled: boolean;
+  show3DLobes: boolean;
+  color: string;
+}
+
+export interface ExistingTowerFeature {
+  id: string;
+  lng: number;
+  lat: number;
+  mcc: number;
+  mnc: number;
+  carrier: CarrierName;
+  radio: RadioTech;
+  rangeM: number;
+  samples: number;
+  distanceKm: number;
+  locality: string;
+  bandHint?: string;
+  verification: VerificationStatus;
+  source: string;
+}
+
+export interface RFEnvironmentConfig {
+  model: PropagationModelId;
+  rainCondition: RainConditionId;
+  customRainRateMmHr: number;
+  foliagePreset: FoliagePresetId;
+  overWaterBonus: boolean;
+  diffractionEnabled: boolean;
+  combineMode: CombineMode;
+  rxHeightAglM: number;
+  earthKFactor: number; // default 4/3 = 1.3333
+  coverageRadiusKm: number;
+  heatmapOpacity: number;
+  terrainExaggeration: number;
+  showContours: boolean;
+}
+
+export interface BackhaulEndpoint {
+  id: string;
+  name: string;
+  lng: number;
+  lat: number;
+  groundElevationM: number;
+  dishHeightAglM: number;
+  dishGainDbi: number;
+  txPowerDbm: number;
+  cableLossDb: number;
+}
+
+export interface BackhaulConfig {
+  mode: BackhaulMode;
+  donor: BackhaulEndpoint;
+  targetTowerId: string | null;
+  receiver: BackhaulEndpoint;
+  useRepeater: boolean;
+  repeater: BackhaulEndpoint;
+  frequencyGHz: number;
+  bandwidthMHz: number;
+  kFactor: number;
+  rainCondition: RainConditionId;
+}
+
+export interface PathProfileSample {
+  distanceKm: number;
+  d1M: number;
+  d2M: number;
+  lng: number;
+  lat: number;
+  terrainAmslM: number;
+  earthBulgeM: number;
+  effectiveTerrainM: number;
+  losHeightM: number;
+  fresnelRadiusM: number;
+  fresnel60RadiusM: number;
+  fresnelLowerM: number;
+  fresnelUpperM: number;
+  fresnel60LowerM: number;
+  clearanceRatio: number; // (los - effectiveTerrain) / fresnelRadiusM
+  diffractionParameterV: number;
+}
+
+export interface BackhaulLinkAnalysis {
+  distanceKm: number;
+  bearingDeg: number;
+  fsplDb: number;
+  diffractionLossDb: number;
+  rainFadeDb: number;
+  totalPathLossDb: number;
+  eirpDbm: number;
+  receivedSignalDbm: number;
+  fadeMarginDb: number;
+  minClearanceRatio: number; // >= 0.6 green, 0..0.6 amber, < 0 red
+  status: 'clear' | 'marginal' | 'blocked';
+  maxBulgeM: number;
+  midFresnelM: number;
+  midFresnel60M: number;
+  worstObstructionKm: number;
+  worstObstructionDeficitM: number;
+  recommendedDonorAglM: number;
+  recommendedReceiverAglM: number;
+  needsHilltopCpe: boolean;
+  estimatedThroughputMbps: [number, number];
+  modulationSummary: string;
+  samples: PathProfileSample[];
+}
+
+export interface BarangayInfo {
+  id: string;
+  name: string;
+  municipality: 'San Pascual' | 'Claveria' | 'Offshore';
+  lng: number;
+  lat: number;
+  radiusKm: number;
+  populationEst: number;
+  coastal: boolean;
+  notes: string;
+}
+
+export interface BarangayCoverageScore {
+  barangay: BarangayInfo;
+  strongPct: number; // > -85 dBm
+  usablePct: number; // -85..-105 dBm
+  outdoorPct: number; // -105..-115 dBm
+  deadPct: number; // < -115 dBm
+  avgRsrpDbm: number;
+  bestRsrpDbm: number;
+}
+
+export interface BenchmarkCheckResult {
+  id: string;
+  name: string;
+  expected: string;
+  actual: string;
+  tolerance: string;
+  passed: boolean;
+  formulaRef: string;
+}
