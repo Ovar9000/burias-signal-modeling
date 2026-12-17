@@ -63,8 +63,8 @@ export function ExportPanel() {
     URL.revokeObjectURL(url);
   };
 
-  const handlePngExport = () => {
-    const dataUrl = window.__captureBuriasMapPng?.();
+  const handlePngExport = async () => {
+    const dataUrl = await window.__captureBuriasMapPng?.();
     if (!dataUrl) {
       setStatusMsg('Map canvas is not ready yet.');
       return;

@@ -14,6 +14,7 @@ import {
   type DemGrid,
 } from '../rf/demLoader';
 import {
+  combineCoverageResults,
   computeBarangayScores,
   renderRsrpToDataUrl,
   sampleCoverageRsrp,
@@ -24,7 +25,8 @@ import {
   transientDragState,
   useSimStore,
 } from '../store/useSimStore';
-import type { ExistingTowerFeature, ProposedTower } from '../types/rf';
+import type { ExistingTowerFeature, ProposedTower, RFEnvironmentConfig } from '../types/rf';
+import { GpuTerrainRenderer } from './gpuTerrainRenderer';
 import {
   buildTerrainField,
   buildTopographicContours,
@@ -39,16 +41,66 @@ import { colorForCoveragePct } from '../ui/signalLevels';
 
 declare global {
   interface Window {
-    __captureBuriasMapPng?: () => string | null;
+    __captureBuriasMapPng?: () => Promise<string | null>;
+    __BURIAS_MARK__?: (name: string) => void;
   }
 }
 
 let protocolRegistered = false;
 
+/** Tile ranges present in public/data/dem-pack/manifest.json so we skip futile local 404s. */
+const LOCAL_DEM_ZONES: ReadonlyArray<{
+  z: number;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+}> = [
+  { z: 10, xMin: 860, xMax: 863, yMin: 472, yMax: 475 },
+  { z: 11, xMin: 1721, xMax: 1725, yMin: 946, yMax: 950 },
+  { z: 12, xMin: 3443, xMax: 3451, yMin: 1892, yMax: 1901 },
+  { z: 13, xMin: 6892, xMax: 6901, yMin: 3792, yMax: 3801 },
+];
+
+function isInLocalDemPack(rel: string): boolean {
+  const m = /^(\d+)\/(\d+)\/(\d+)\.png$/.exec(rel);
+  if (!m) return false;
+  const z = Number(m[1]);
+  const x = Number(m[2]);
+  const y = Number(m[3]);
+  for (const zone of LOCAL_DEM_ZONES) {
+    if (zone.z === z && x >= zone.xMin && x <= zone.xMax && y >= zone.yMin && y <= zone.yMax) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const terrariumTileCache = new Map<string, Promise<ArrayBuffer>>();
+let emptyTerrariumPngPromise: Promise<ArrayBuffer> | null = null;
+
+function getEmptyTerrariumPng(): Promise<ArrayBuffer> {
+  if (!emptyTerrariumPngPromise) {
+    emptyTerrariumPngPromise = new Promise<ArrayBuffer>((resolve) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = 'rgb(128,0,0)';
+      ctx.fillRect(0, 0, 1, 1);
+      canvas.toBlob(async (blob) => {
+        resolve(blob ? await blob.arrayBuffer() : new ArrayBuffer(0));
+      }, 'image/png');
+    });
+  }
+  return emptyTerrariumPngPromise;
+}
+
 /**
  * Register a hybrid MapLibre tile protocol that serves pre-cached local AWS Terrarium
  * DEM PNG tiles from `/data/dem-pack/{z}/{x}/{y}.png` first (offline LGU demo ready),
- * transparently falling back to live AWS S3 for zooms outside the local pack.
+ * deduplicating concurrent/repeated requests between `terrarium-dem` and `terrarium-hillshade`,
+ * and falling back to AWS S3 with a timeout for tiles outside the local pack.
  */
 function ensureTerrariumProtocol(): void {
   if (protocolRegistered) return;
@@ -57,40 +109,103 @@ function ensureTerrariumProtocol(): void {
 
   maplibregl.addProtocol('terrarium-hybrid', async (params) => {
     const rel = params.url.replace('terrarium-hybrid://', '');
-    try {
-      const localResp = await fetch(`/data/dem-pack/${rel}`);
-      if (localResp.ok) {
-        const ct = localResp.headers.get('content-type') ?? '';
-        if (ct.includes('image')) {
-          const buf = await localResp.arrayBuffer();
-          return { data: buf };
+    let bufPromise = terrariumTileCache.get(rel);
+    if (!bufPromise) {
+      bufPromise = (async (): Promise<ArrayBuffer> => {
+        if (isInLocalDemPack(rel)) {
+          try {
+            const localResp = await fetch(`/data/dem-pack/${rel}`);
+            if (localResp.ok) {
+              const ct = localResp.headers.get('content-type') ?? '';
+              if (ct.includes('image')) {
+                return await localResp.arrayBuffer();
+              }
+            }
+          } catch {
+            // Fall through to AWS live
+          }
         }
-      }
-    } catch {
-      // Fall back to AWS live
+        try {
+          const ac = new AbortController();
+          const timer = window.setTimeout(() => ac.abort(), 3000);
+          try {
+            const awsResp = await fetch(
+              `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${rel}`,
+              { signal: ac.signal }
+            );
+            if (awsResp.ok) {
+              return await awsResp.arrayBuffer();
+            }
+          } finally {
+            window.clearTimeout(timer);
+          }
+        } catch {
+          // Offline/timeout fallback outside pre-cached region
+        }
+        return getEmptyTerrariumPng();
+      })();
+      terrariumTileCache.set(rel, bufPromise);
     }
-    try {
-      const awsResp = await fetch(
-        `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${rel}`
-      );
-      if (awsResp.ok) {
-        const buf = await awsResp.arrayBuffer();
-        return { data: buf };
-      }
-    } catch {
-      // Offline fallback outside pre-cached region: return 1x1 zero-elevation terrarium PNG
-    }
-    // 1x1 transparent/sea-level terrarium pixel (R=128, G=0, B=0 => 0 m)
-    const canvas = document.createElement('canvas');
-    canvas.width = 1;
-    canvas.height = 1;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = 'rgb(128,0,0)';
-    ctx.fillRect(0, 0, 1, 1);
-    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
-    const data = blob ? await blob.arrayBuffer() : new ArrayBuffer(0);
-    return { data };
+    const buf = await bufPromise;
+    // Clone ArrayBuffer so MapLibre can transfer it to its Web Worker without detaching our cache
+    return { data: buf.slice(0) };
   });
+}
+
+function rfEnvKey(env: RFEnvironmentConfig): string {
+  return [
+    env.model,
+    env.rainCondition,
+    env.customRainRateMmHr,
+    env.foliagePreset,
+    env.overWaterBonus ? 1 : 0,
+    env.diffractionEnabled ? 1 : 0,
+    env.combineMode,
+    env.rxHeightAglM,
+    env.earthKFactor,
+    env.coverageRadiusKm,
+  ].join('|');
+}
+
+/**
+ * Push an updated HTMLCanvasElement into a MapLibre ImageSource using v6's native
+ * `updateImage({ image })` fast path: zero PNG encode/decode AND fires MapSourceDataEvent
+ * so MapLibre's 3D Terrain RTT drape cache invalidates immediately.
+ */
+function upsertCanvasLayer(
+  map: maplibregl.Map,
+  srcId: string,
+  layerId: string,
+  canvas: HTMLCanvasElement,
+  beforeId: string | undefined,
+  opacity = 1
+): void {
+  let src = map.getSource(srcId) as maplibregl.ImageSource | undefined;
+  if (!src) {
+    map.addSource(srcId, {
+      type: 'image',
+      coordinates: RF_IMAGE_COORDS,
+    } as maplibregl.ImageSourceSpecification);
+    src = map.getSource(srcId) as maplibregl.ImageSource;
+    map.addLayer(
+      {
+        id: layerId,
+        type: 'raster',
+        source: srcId,
+        paint: {
+          'raster-opacity': opacity,
+          'raster-fade-duration': 0,
+          'raster-resampling': 'linear',
+        },
+      },
+      beforeId && map.getLayer(beforeId) ? beforeId : undefined
+    );
+  } else if (map.getLayer(layerId)) {
+    map.setLayoutProperty(layerId, 'visibility', 'visible');
+    map.setPaintProperty(layerId, 'raster-opacity', opacity);
+  }
+  src.updateImage({ image: canvas, coordinates: RF_IMAGE_COORDS });
+  map.triggerRepaint();
 }
 
 function buildCirclePolygon(
@@ -306,9 +421,22 @@ export function MapViewport() {
   const solveSeqRef = useRef(0);
   const mapLoadedRef = useRef(false);
   const [mapLoaded, setMapLoaded] = useState(false);
+  const gpuTerrainRef = useRef<GpuTerrainRenderer | null>(null);
   const terrainFieldRef = useRef<TerrainField | null>(null);
+  const visualDemRef = useRef<DemGrid | null>(null);
+  const [visualDemVersion, setVisualDemVersion] = useState(0);
+  const contoursDataRef = useRef<GeoJSON.FeatureCollection | null>(null);
+  const [contoursVersion, setContoursVersion] = useState(0);
   const [terrainFieldVersion, setTerrainFieldVersion] = useState(0);
   const terrainUrlsRef = useRef<string[]>([]);
+  const declutterFnRef = useRef<(() => void) | null>(null);
+  const beforeCacheRef = useRef<{
+    dem: DemGrid;
+    envKey: string;
+    resolution: number;
+    result: CoverageResult;
+  } | null>(null);
+  const hasSolvedOnceRef = useRef(false);
 
   const proposedTowers = useSimStore((s) => s.proposedTowers);
   const selectedTowerId = useSimStore((s) => s.selectedTowerId);
@@ -333,10 +461,16 @@ export function MapViewport() {
   const barangayScoresAfter = useSimStore((s) => s.barangayScoresAfter);
   const barangayScoresBefore = useSimStore((s) => s.barangayScoresBefore);
 
-  // 1. Load offline/hybrid Terrarium DEM Grid & 300 km MCC 515 tower dataset on mount
+  // 1. Load compact binary DEM grids (regional + visual), stitched contours, & MCC 515 towers in parallel on mount
   useEffect(() => {
     let cancelled = false;
     useSimStore.getState().setDemStatus('loading');
+
+    // Eagerly compile GPU RF & Terrain shaders in parallel with binary DEM downloads
+    void sharedGpuSolver.init();
+    if (!gpuTerrainRef.current) {
+      gpuTerrainRef.current = GpuTerrainRenderer.create();
+    }
 
     loadDemGrid(BURIAS_REGIONAL_DEM_BOUNDS, 2048, 2048, 12, {
       bounds: BURIAS_ISLAND_HIRES_BOUNDS,
@@ -344,29 +478,74 @@ export function MapViewport() {
     })
       .then((grid) => {
         if (cancelled) return;
-        useSimStore.getState().setDemGrid(grid);
+        window.__BURIAS_MARK__?.('regionalDemReady');
 
-        // Snap starter proposed towers and backhaul donor/repeater to real DEM elevations!
+        // Batch DEM readiness + tower/backhaul elevation snapping in ONE store update
         const st = useSimStore.getState();
-        st.proposedTowers.forEach((t) => {
+        let towersChanged = false;
+        const snappedTowers = st.proposedTowers.map((t) => {
           const elev = Math.round(sampleDemElevation(grid, t.lng, t.lat));
           if (Math.abs(elev - t.groundElevationM) > 1) {
-            st.updateTower(t.id, { groundElevationM: elev });
+            towersChanged = true;
+            return { ...t, groundElevationM: elev };
           }
+          return t;
         });
+        const target = snappedTowers.find((t) => t.id === st.backhaul.targetTowerId);
         const donorElev = Math.round(
           sampleDemElevation(grid, st.backhaul.donor.lng, st.backhaul.donor.lat)
         );
         const repElev = Math.round(
           sampleDemElevation(grid, st.backhaul.repeater.lng, st.backhaul.repeater.lat)
         );
-        st.setBackhaul({
-          donor: { ...st.backhaul.donor, groundElevationM: donorElev },
-          repeater: { ...st.backhaul.repeater, groundElevationM: repElev },
+
+        useSimStore.setState({
+          demGrid: grid,
+          demStatus: 'ready',
+          proposedTowers: towersChanged ? snappedTowers : st.proposedTowers,
+          backhaul: {
+            ...st.backhaul,
+            donor: { ...st.backhaul.donor, groundElevationM: donorElev },
+            repeater: { ...st.backhaul.repeater, groundElevationM: repElev },
+            receiver: target
+              ? {
+                  ...st.backhaul.receiver,
+                  name: target.name,
+                  lng: target.lng,
+                  lat: target.lat,
+                  groundElevationM: target.groundElevationM,
+                }
+              : st.backhaul.receiver,
+          },
         });
       })
       .catch(() => {
         if (!cancelled) useSimStore.getState().setDemStatus('error');
+      });
+
+    // Load visual DEM in parallel on mount (no waiting for mapLoaded or regionalDem!)
+    loadDemGrid(RF_COVERAGE_BOUNDS, VISUAL_DEM_SIZE.width, VISUAL_DEM_SIZE.height, 12, {
+      bounds: BURIAS_ISLAND_HIRES_BOUNDS,
+      zoom: 13,
+    })
+      .then((vDem) => {
+        if (cancelled) return;
+        window.__BURIAS_MARK__?.('visualDemReady');
+        visualDemRef.current = vDem;
+        setVisualDemVersion((v) => v + 1);
+      })
+      .catch((err) => console.warn('Failed to load visual DEM:', err));
+
+    // Fetch pre-baked stitched contours in parallel (falls back to dynamic marching squares if missing)
+    fetch('/data/burias-contours.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((fc: GeoJSON.FeatureCollection | null) => {
+        if (cancelled || !fc) return;
+        contoursDataRef.current = fc;
+        setContoursVersion((v) => v + 1);
+      })
+      .catch(() => {
+        // Will fall back dynamically once visualDem loads
       });
 
     fetch('/data/mcc515_300km.geojson')
@@ -420,7 +599,7 @@ export function MapViewport() {
       attributionControl: { compact: true },
       canvasContextAttributes: {
         antialias: true,
-        preserveDrawingBuffer: true,
+        preserveDrawingBuffer: false,
       },
       style: {
         version: 8,
@@ -493,6 +672,7 @@ export function MapViewport() {
             id: 'dark-topo-layer',
             type: 'raster',
             source: 'carto-dark',
+            layout: { visibility: 'none' },
             paint: {
               'raster-brightness-max': 0.78,
               'raster-contrast': 0.22,
@@ -513,11 +693,11 @@ export function MapViewport() {
             id: 'satellite-layer',
             type: 'raster',
             source: 'esri-satellite',
-            layout: { visibility: 'none' },
+            layout: { visibility: 'visible' },
             paint: {
-              'raster-brightness-max': 0.78,
-              'raster-saturation': -0.32,
-              'raster-contrast': 0.16,
+              'raster-brightness-max': 0.5,
+              'raster-saturation': -0.35,
+              'raster-contrast': 0,
             },
           },
           {
@@ -525,9 +705,9 @@ export function MapViewport() {
             type: 'hillshade',
             source: 'terrarium-hillshade',
             paint: {
-              'hillshade-exaggeration': 0.72,
+              'hillshade-exaggeration': 0.2,
               'hillshade-shadow-color': '#040a10',
-              'hillshade-highlight-color': '#b8d0e0',
+              'hillshade-highlight-color': '#9fb4c2',
               'hillshade-accent-color': '#132636',
             },
           },
@@ -715,8 +895,10 @@ export function MapViewport() {
     const threeLayer = new ThreeTowerLayer();
     threeLayerRef.current = threeLayer;
 
-    map.on('load', () => {
+    const initStyleOnce = () => {
+      if (mapLoadedRef.current) return;
       mapLoadedRef.current = true;
+      window.__BURIAS_MARK__?.('mapStyleLoaded');
       setMapLoaded(true);
       const st = useSimStore.getState();
       map.setTerrain({
@@ -727,12 +909,12 @@ export function MapViewport() {
       // Deep maritime nocturnal sky dome
       try {
         map.setSky({
-          'sky-color': '#060d14',
-          'sky-horizon-blend': 0.48,
-          'horizon-color': '#112230',
-          'horizon-fog-blend': 0.52,
-          'fog-color': '#0b1824',
-          'fog-ground-blend': 0.22,
+          'sky-color': '#0b1826',
+          'sky-horizon-blend': 0.6,
+          'horizon-color': '#2a4458',
+          'horizon-fog-blend': 0.65,
+          'fog-color': '#132636',
+          'fog-ground-blend': 0.4,
         });
       } catch {
         // Ignore if environment lacks sky shader support
@@ -741,15 +923,26 @@ export function MapViewport() {
       // Add Three.js 3D Custom Layer on top of terrain
       map.addLayer(threeLayer);
 
-      // Expose PNG snapshot helper for Export panel
-      window.__captureBuriasMapPng = () => {
-        try {
-          return map.getCanvas().toDataURL('image/png');
-        } catch {
-          return null;
-        }
-      };
-    });
+      // On-demand PNG snapshot helper (no preserveDrawingBuffer overhead during normal rendering)
+      window.__captureBuriasMapPng = () =>
+        new Promise<string | null>((resolve) => {
+          try {
+            map.once('render', () => {
+              try {
+                resolve(map.getCanvas().toDataURL('image/png'));
+              } catch {
+                resolve(null);
+              }
+            });
+            map.triggerRepaint();
+          } catch {
+            resolve(null);
+          }
+        });
+    };
+
+    map.once('style.load', initStyleOnce);
+    map.once('load', initStyleOnce);
 
     // Click existing tower cluster to zoom in
     map.on('click', 'existing-clusters', async (e) => {
@@ -903,9 +1096,26 @@ export function MapViewport() {
       declutterQueued = true;
       requestAnimationFrame(declutterLabels);
     };
-    map.on('render', queueDeclutter);
+    const scheduleDeclutterAfterRender = () => {
+      map.once('render', queueDeclutter);
+    };
+    declutterFnRef.current = scheduleDeclutterAfterRender;
+    // Run declutter on camera movement, resize, terrain DEM tile load, and once after marker updates (NEVER on idle animation frames!)
+    map.on('move', queueDeclutter);
+    map.on('resize', queueDeclutter);
+    map.on('sourcedata', (ev) => {
+      if (ev.sourceId === 'terrarium-dem') {
+        map.once('render', queueDeclutter);
+      }
+    });
+    map.once('render', queueDeclutter);
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (mapRef.current) queueDeclutter();
+      });
+    }
 
-    // Re-composite split-screen overlay when camera moves in split mode
+    // Re-composite split-screen overlay when camera moves in split mode (GPU <1ms!)
     map.on('move', () => {
       const st = useSimStore.getState();
       if (st.comparisonMode === 'split' && st.beforeCoverage && st.afterCoverage) {
@@ -917,6 +1127,9 @@ export function MapViewport() {
 
     return () => {
       window.__captureBuriasMapPng = undefined;
+      declutterFnRef.current = null;
+      gpuTerrainRef.current?.dispose();
+      gpuTerrainRef.current = null;
       for (const m of towerMarkersRef.current.values()) m.remove();
       towerMarkersRef.current.clear();
       for (const m of barangayMarkersRef.current.values()) m.remove();
@@ -1062,35 +1275,88 @@ export function MapViewport() {
     uiTheme,
   ]);
 
-  // 4b. Synthesize seamless high-res shaded relief + coastal bathymetry & vector contours from z=13 DEM
+  // 4b. Attach pre-baked stitched contours (instant) or compute dynamically as fallback
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapLoaded || !demGrid) return;
+    if (!map || !mapLoaded) return;
+    const contourSrc = map.getSource('burias-contours') as maplibregl.GeoJSONSource | undefined;
+    if (!contourSrc) return;
+    if (contoursDataRef.current) {
+      contourSrc.setData(contoursDataRef.current);
+      window.__BURIAS_MARK__?.('contoursReady');
+    } else if (visualDemRef.current) {
+      const contours = buildTopographicContours(visualDemRef.current, RF_COVERAGE_BOUNDS, 860, 712);
+      contoursDataRef.current = contours;
+      contourSrc.setData(contours);
+      window.__BURIAS_MARK__?.('contoursReady');
+    }
+  }, [mapLoaded, contoursVersion, visualDemVersion]);
 
-    let cancelled = false;
-    // Tiles are already cached by the solver grid load, so this is mostly resampling.
-    loadDemGrid(RF_COVERAGE_BOUNDS, VISUAL_DEM_SIZE.width, VISUAL_DEM_SIZE.height, 12, {
-      bounds: BURIAS_ISLAND_HIRES_BOUNDS,
-      zoom: 13,
-    }).then((visualDem) => {
-      if (cancelled) return;
-      terrainFieldRef.current = buildTerrainField(visualDem);
+  // 4c. Prepare GPU TerrainField once visual DEM arrives (takes ~15-25ms on GPU vs ~1800ms on CPU)
+  useEffect(() => {
+    const map = mapRef.current;
+    const visualDem = visualDemRef.current;
+    if (!map || !mapLoaded || !visualDem) return;
+
+    if (!gpuTerrainRef.current) {
+      gpuTerrainRef.current = GpuTerrainRenderer.create();
+    }
+    const gpu = gpuTerrainRef.current;
+    if (gpu) {
+      gpu.prepareField(visualDem);
+      window.__BURIAS_MARK__?.('terrainFieldReady');
       setTerrainFieldVersion((v) => v + 1);
-      const contours = buildTopographicContours(visualDem, RF_COVERAGE_BOUNDS, 860, 712);
-      const contourSrc = map.getSource('burias-contours') as maplibregl.GeoJSONSource | undefined;
-      contourSrc?.setData(contours);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [mapLoaded, demGrid]);
+      return;
+    }
 
+    // CPU fallback if browser lacks WebGL2 float color buffers
+    terrainFieldRef.current = buildTerrainField(visualDem);
+    window.__BURIAS_MARK__?.('terrainFieldReady');
+    setTerrainFieldVersion((v) => v + 1);
+  }, [mapLoaded, visualDemVersion]);
+
+  // 4d. Render terrain base & shading directly into MapLibre CanvasSources (zero PNG encode!)
   useEffect(() => {
     const map = mapRef.current;
-    const field = terrainFieldRef.current;
-    if (!map || !mapLoaded || !field) return;
-    let cancelled = false;
+    if (!map || !mapLoaded) return;
     const look = lookForBasemap(basemapStyle);
+    const gpu = gpuTerrainRef.current;
+
+    if (gpu && gpu.isReady()) {
+      const t0 = performance.now();
+      if (look === 'satellite') {
+        if (map.getLayer('burias-relief-layer')) {
+          map.setLayoutProperty('burias-relief-layer', 'visibility', 'none');
+        }
+      } else {
+        gpu.renderBase(look, uiTheme, rfEnv.dramaticRelief);
+        const baseBefore = map.getLayer('rf-coverage-layer')
+          ? 'rf-coverage-layer'
+          : map.getLayer('burias-microrelief-layer')
+          ? 'burias-microrelief-layer'
+          : 'distance-rings-line';
+        upsertCanvasLayer(map, 'burias-relief-src', 'burias-relief-layer', gpu.baseCanvas, baseBefore, 1);
+      }
+      gpu.renderShading(look, uiTheme, rfEnv.dramaticRelief);
+      upsertCanvasLayer(
+        map,
+        'burias-microrelief-src',
+        'burias-microrelief-layer',
+        gpu.shadeCanvas,
+        'burias-coastline-line',
+        1
+      );
+      const dt = Math.round((performance.now() - t0) * 10) / 10;
+      const probe = (window as unknown as { __BURIAS_PROBE__?: { marks?: Record<string, number> } }).__BURIAS_PROBE__;
+      if (probe?.marks) probe.marks.lastThemeRenderMs = dt;
+      window.__BURIAS_MARK__?.('terrainVisualsReady');
+      return;
+    }
+
+    // CPU fallback path
+    const field = terrainFieldRef.current;
+    if (!field) return;
+    let cancelled = false;
 
     const upsert = (srcId: string, layerId: string, url: string, beforeId: string | undefined) => {
       const existing = map.getSource(srcId) as maplibregl.ImageSource | undefined;
@@ -1127,17 +1393,15 @@ export function MapViewport() {
         [baseUrl, shadeUrl].forEach((u) => u.startsWith('blob:') && URL.revokeObjectURL(u));
         return;
       }
-      // 1. Ground + sea under the signal colors
       upsert(
         'burias-relief-src',
         'burias-relief-layer',
         baseUrl,
         map.getLayer('rf-coverage-layer') ? 'rf-coverage-layer' : 'distance-rings-line'
       );
-      // 2. Sun and valley shading above the signal colors, below lines and labels
       upsert('burias-microrelief-src', 'burias-microrelief-layer', shadeUrl, 'burias-coastline-line');
+      window.__BURIAS_MARK__?.('terrainVisualsReady');
 
-      // Free the previous images once MapLibre has the new ones.
       const old = terrainUrlsRef.current;
       terrainUrlsRef.current = [baseUrl, shadeUrl].filter((u) => u.startsWith('blob:'));
       window.setTimeout(() => old.forEach((u) => URL.revokeObjectURL(u)), 4000);
@@ -1184,7 +1448,7 @@ export function MapViewport() {
     }
   }, [mapLoaded, existingTowers, importedTowers, existingFilters]);
 
-  // 6. Helper to update MapLibre draped RF heatmap raster image
+  // 6. Helper to update MapLibre draped RF heatmap raster (GPU CanvasSource fast path + CPU fallback)
   function updateHeatmapSource(
     map: maplibregl.Map,
     before: CoverageResult | null,
@@ -1194,8 +1458,52 @@ export function MapViewport() {
     opacity: number
   ) {
     if (!mapLoadedRef.current) return;
-    const field = terrainFieldRef.current;
     const look = lookForBasemap(useSimStore.getState().basemapStyle);
+    const gpu = gpuTerrainRef.current;
+
+    if (gpu && gpu.isReady() && (after || before)) {
+      const splitGeom =
+        mode === 'split' && before && after
+          ? {
+              pTL: map.project([after.bounds.minLng, after.bounds.maxLat]).x,
+              pTR: map.project([after.bounds.maxLng, after.bounds.maxLat]).x,
+              pBL: map.project([after.bounds.minLng, after.bounds.minLat]).x,
+              pBR: map.project([after.bounds.maxLng, after.bounds.minLat]).x,
+              splitX: (map.getCanvas().clientWidth * splitPct) / 100,
+            }
+          : undefined;
+      const ok = gpu.renderSignalTint({
+        afterGrid: after?.rsrpGrid ?? null,
+        afterW: after?.width ?? 0,
+        afterH: after?.height ?? 0,
+        beforeGrid: before?.rsrpGrid ?? null,
+        beforeW: before?.width ?? 0,
+        beforeH: before?.height ?? 0,
+        mode,
+        split: splitGeom,
+        look,
+        maxWidth: mode === 'split' && after ? Math.min(1400, after.width * 2) : 1400,
+      });
+      if (ok) {
+        const beforeLayer = map.getLayer('burias-microrelief-layer')
+          ? 'burias-microrelief-layer'
+          : map.getLayer('distance-rings-line')
+          ? 'distance-rings-line'
+          : undefined;
+        upsertCanvasLayer(
+          map,
+          'rf-coverage-src',
+          'rf-coverage-layer',
+          gpu.tintCanvas,
+          beforeLayer,
+          opacity
+        );
+        return;
+      }
+    }
+
+    // CPU fallback (only before GPU field is ready or on non-float-FBO devices)
+    const field = terrainFieldRef.current;
     let url = '';
     if (mode === 'split' && before && after) {
       const blended = compositeSplitCoverage(before, after, splitPct, map);
@@ -1207,21 +1515,24 @@ export function MapViewport() {
       if (res) {
         url = field
           ? renderSignalTint(field, res.rsrpGrid, res.width, res.height, look)
-          : res.imageDataUrl;
+          : res.imageDataUrl || renderRsrpToDataUrl(res.rsrpGrid, res.width, res.height, undefined, res.landMask);
       }
     }
     if (!url) return;
 
     const existing = map.getSource('rf-coverage-src') as maplibregl.ImageSource | undefined;
-    if (existing) {
+    if (existing && 'updateImage' in existing) {
       existing.updateImage({ url, coordinates: RF_IMAGE_COORDS });
     } else {
+      if (existing) {
+        if (map.getLayer('rf-coverage-layer')) map.removeLayer('rf-coverage-layer');
+        map.removeSource('rf-coverage-src');
+      }
       map.addSource('rf-coverage-src', {
         type: 'image',
         url,
         coordinates: RF_IMAGE_COORDS,
       });
-      // Insert underneath micro-relief, contours, existing tower points and 3D Three.js layer
       const beforeLayer = map.getLayer('burias-microrelief-layer')
         ? 'burias-microrelief-layer'
         : map.getLayer('distance-rings-line')
@@ -1243,8 +1554,8 @@ export function MapViewport() {
     }
   }
 
-  // 7. Run GPU RF Propagation Solver (debounced full-res 320x320; coarse 128x128 during drag)
-  const triggerGpuSolve = (resolution: number, recomputeBefore = false) => {
+  // 7. Run GPU RF Propagation Solver (incremental: caches baseline towers & solves proposed towers separately!)
+  const triggerGpuSolve = (resolution: number, allowCache = true) => {
     const st = useSimStore.getState();
     const dem = st.demGrid;
     if (!dem) return;
@@ -1262,46 +1573,69 @@ export function MapViewport() {
         : t
     );
 
-    const baselineTowers = buildExistingBaselineTowers(dem);
-    const combinedAfterTowers = [...baselineTowers, ...activeTowers];
+    const envKey = rfEnvKey(st.rfEnv);
+    const cached = beforeCacheRef.current;
+    const hitBefore =
+      allowCache &&
+      cached &&
+      cached.dem === dem &&
+      cached.envKey === envKey &&
+      cached.resolution === resolution
+        ? cached.result
+        : null;
+
+    const baselineTowers = hitBefore ? null : buildExistingBaselineTowers(dem);
 
     Promise.all([
       sharedGpuSolver.solve({
-        towers: combinedAfterTowers,
+        towers: activeTowers,
         dem,
         env: st.rfEnv,
         bounds: RF_COVERAGE_BOUNDS,
         resolution,
+        skipDataUrl: true,
       }),
-      recomputeBefore || !st.beforeCoverage
-        ? sharedGpuSolver.solve({
-            towers: baselineTowers,
+      hitBefore
+        ? Promise.resolve(hitBefore)
+        : sharedGpuSolver.solve({
+            towers: baselineTowers!,
             dem,
             env: st.rfEnv,
             bounds: RF_COVERAGE_BOUNDS,
             resolution,
-          })
-        : Promise.resolve(undefined),
+            skipDataUrl: true,
+          }),
     ])
-      .then(([afterRes, beforeRes]) => {
+      .then(([proposedRes, beforeRes]) => {
         if (seq !== solveSeqRef.current) return;
+        if (!hitBefore) {
+          beforeCacheRef.current = { dem, envKey, resolution, result: beforeRes };
+        }
+        const afterRes = combineCoverageResults(
+          beforeRes,
+          proposedRes,
+          st.rfEnv.combineMode,
+          true
+        );
+
         const scoresAfter = computeBarangayScores(BURIAS_BARANGAYS, afterRes);
-        const scoresBefore = beforeRes
+        const scoresBefore = !hitBefore || st.barangayScoresBefore.length === 0
           ? computeBarangayScores(BURIAS_BARANGAYS, beforeRes)
           : undefined;
 
         useSimStore.getState().setCoverageResults({
           after: afterRes,
-          before: beforeRes,
+          before: !hitBefore || !st.beforeCoverage ? beforeRes : undefined,
           scoresAfter,
           scoresBefore,
         });
+        window.__BURIAS_MARK__?.('rfSolved');
 
         const cur = useSimStore.getState();
         if (mapRef.current) {
           updateHeatmapSource(
             mapRef.current,
-            beforeRes ?? cur.beforeCoverage,
+            cur.beforeCoverage ?? beforeRes,
             afterRes,
             cur.comparisonMode,
             cur.splitPercent,
@@ -1322,9 +1656,15 @@ export function MapViewport() {
   useEffect(() => {
     if (!demGrid) return;
     if (solveTimerRef.current) window.clearTimeout(solveTimerRef.current);
+    if (!hasSolvedOnceRef.current) {
+      // Immediate first solve on boot (0 ms debounce)
+      hasSolvedOnceRef.current = true;
+      triggerGpuSolve(640, true);
+      return;
+    }
     solveTimerRef.current = window.setTimeout(() => {
       triggerGpuSolve(640, true);
-    }, 80);
+    }, 45);
     return () => {
       if (solveTimerRef.current) window.clearTimeout(solveTimerRef.current);
     };
@@ -1498,23 +1838,19 @@ export function MapViewport() {
           transientDragState.lat = ll.lat;
           transientDragState.groundElevationM = elev;
 
-          const baselineTowers = st.demGrid ? buildExistingBaselineTowers(st.demGrid) : [];
-          threeLayerRef.current?.syncScene({
-            towers: st.proposedTowers,
-            baselineTowers,
-            selectedTowerId: st.selectedTowerId,
-            terrainExaggeration: st.rfEnv.terrainExaggeration,
-            backhaulVisible: st.backhaulOpen && st.backhaul.mode !== 'leo-fiber-compare',
-            primaryLink: st.backhaulAnalysisPrimary,
-            hop2Link: st.backhaulAnalysisHop2,
-            comparisonMode: st.comparisonMode,
-            uiTheme: st.uiTheme,
-          });
+          // O(1) GPU transform update during 60fps drag (zero geometry rebuild!)
+          threeLayerRef.current?.moveTowerFast(
+            tower.id,
+            ll.lng,
+            ll.lat,
+            elev,
+            st.rfEnv.terrainExaggeration
+          );
 
           const now = performance.now();
-          if (now - lastDragSolve > 110) {
+          if (now - lastDragSolve > 90) {
             lastDragSolve = now;
-            triggerGpuSolve(192, false);
+            triggerGpuSolve(192, true);
           }
         });
 
@@ -1559,6 +1895,7 @@ export function MapViewport() {
           : 'var(--tower-accent)';
       }
     }
+    declutterFnRef.current?.();
   }, [mapLoaded, proposedTowers, selectedTowerId, comparisonMode]);
 
   // 11. Floating San Pascual & Claveria Barangay Labels with live Coverage %
@@ -1577,6 +1914,16 @@ export function MapViewport() {
         const el = document.createElement('button');
         el.type = 'button';
         el.className = 'spatial-pin-brgy';
+        const shortName = brgy.name.replace(' (Poblacion)', '').replace(' (Rizal)', '');
+        el.innerHTML = `
+          <span class="spatial-brgy-pill">
+            <span class="brgy-dot" style="width:5px;height:5px;border-radius:999px;flex-shrink:0"></span>
+            <span style="font-weight:500">${shortName}</span>
+            <span class="brgy-pct font-mono-num" style="opacity:0.78"></span>
+          </span>
+          <span class="spatial-brgy-leader"></span>
+        `;
+        el.style.display = 'block';
         el.addEventListener('click', (ev) => {
           ev.stopPropagation();
           useSimStore.getState().flyToCoords(brgy.lng, brgy.lat, 13.2, 56);
@@ -1592,17 +1939,15 @@ export function MapViewport() {
       const tierColor = colorForCoveragePct(coveredPct);
 
       const el = marker.getElement();
-      const shortName = brgy.name.replace(' (Poblacion)', '').replace(' (Rizal)', '');
-      el.innerHTML = `
-        <span class="spatial-brgy-pill">
-          <span style="width:5px;height:5px;border-radius:999px;background:${tierColor};flex-shrink:0"></span>
-          <span style="font-weight:500">${shortName}</span>
-          ${score ? `<span class="font-mono-num" style="opacity:0.78">${coveredPct}%</span>` : ''}
-        </span>
-        <span class="spatial-brgy-leader"></span>
-      `;
-      el.style.display = 'block';
+      const dotEl = el.querySelector('.brgy-dot') as HTMLElement | null;
+      const pctEl = el.querySelector('.brgy-pct') as HTMLElement | null;
+      if (dotEl) dotEl.style.background = tierColor;
+      if (pctEl) {
+        pctEl.textContent = score ? `${coveredPct}%` : '';
+        pctEl.style.display = score ? '' : 'none';
+      }
     }
+    declutterFnRef.current?.();
   }, [mapLoaded, barangayScoresAfter, barangayScoresBefore, comparisonMode, appMode]);
 
   return (

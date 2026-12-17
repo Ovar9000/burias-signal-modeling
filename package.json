@@ -9,7 +9,11 @@
     "preview": "vite preview --port 4173",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:gpu": "vitest run --config vitest.gpu.config.ts",
+    "test:all": "npm test && npm run test:gpu",
+    "bench": "node scripts/bench/runEval.mjs --runs 5 --warmup 1",
     "data:dem": "python scripts/fetch_burias_dem_pack.py",
+    "data:prebake": "python scripts/build_dem_pack_binary.py",
     "data:towers": "python scripts/build_mcc515_towers.py"
   },
   "dependencies": {

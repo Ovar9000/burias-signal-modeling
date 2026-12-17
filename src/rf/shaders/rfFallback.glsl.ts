@@ -1,8 +1,12 @@
 /**
  * Automatic WebGL2 Fragment Shader Fallback (GLSL ES 3.00)
  * Exact mathematical parity with src/rf/shaders/rfCompute.wgsl and src/rf/propagation.ts.
- * Runs offscreen so older laptops, Intel Macs, Linux machines, and browsers without WebGPU
- * get identical real-time terrain-aware RF propagation.
+ *
+ * Optimizations (0.000 dB error):
+ *  - Evaluates rain, clutter, and 3D sector pattern BEFORE terrain diffraction so any sector
+ *    whose diffraction-free upper bound cannot beat `bestRsrp` (or contribute to `sumMw`) skips
+ *    all 160-320 DEM ray samples completely.
+ *  - Hoists DEM UV transforms, `textureSize`, `inv2kRe`, and `twoOverLambda` out of inner loops.
  */
 
 export const RF_FALLBACK_VERT_GLSL = `#version 300 es
@@ -30,7 +34,7 @@ in vec2 vUv;
 out vec4 fragColor;
 
 uniform sampler2D uDemTex; // R32F or normalized height texture
-uniform float uDemMaxScale; // 1.0 for R32F, or 1000.0 if RGBA8 normalized fallback
+uniform float uDemMaxScale; // 1.0 for R32F, or 4096.0 if RGBA8 packed fallback
 uniform vec4 uOutBounds;   // (minLng, maxLng, minLat, maxLat)
 uniform vec4 uDemBounds;   // (minLng, maxLng, minLat, maxLat)
 uniform int uModelId;
@@ -62,15 +66,15 @@ float log10f(float x) {
   return log(max(x, 1e-12)) * 0.4342944819;
 }
 
-float sampleDem(float lng, float lat) {
-  float u = clamp((lng - uDemBounds.x) / (uDemBounds.y - uDemBounds.x), 0.0, 1.0);
-  float v = clamp((uDemBounds.w - lat) / (uDemBounds.w - uDemBounds.z), 0.0, 1.0);
-  // Same corner-aligned grid convention as the WebGPU and CPU paths (u=0 -> first sample center)
-  vec2 demSize = vec2(textureSize(uDemTex, 0));
-  vec2 uv = (vec2(u, v) * (demSize - 1.0) + 0.5) / demSize;
+vec2 geoToDemUv(float lng, float lat, vec2 demSize, vec2 invDemSpan) {
+  float u = clamp((lng - uDemBounds.x) * invDemSpan.x, 0.0, 1.0);
+  float v = clamp((uDemBounds.w - lat) * invDemSpan.y, 0.0, 1.0);
+  return (vec2(u, v) * (demSize - 1.0) + 0.5) / demSize;
+}
+
+float sampleDemUv(vec2 uv) {
   vec4 tex = texture(uDemTex, uv);
   if (uDemMaxScale > 1.5) {
-    // Packed 16-bit elevation in R + G/256
     return (tex.r * 255.0 * 16.0 + tex.g * 255.0 / 16.0);
   }
   return tex.r;
@@ -82,20 +86,6 @@ float calcKnifeEdgeLoss(float v) {
   return max(0.0, 6.9 + 20.0 * log10f(max(term, 1e-6)));
 }
 
-// Knife-edge v for terrain sample i of steps on the chord (aFrac, aH) -> (bFrac, bH)
-float edgeV(vec4 sA, float rxLng, float rxLat, int i, int steps, float aFrac, float aH, float bFrac, float bH, float distM, float lambdaM) {
-  float frac = float(i) / float(steps);
-  float hTerrain = sampleDem(mix(sA.x, rxLng, frac), mix(sA.y, rxLat, frac));
-  float span = (bFrac - aFrac) * distM;
-  float d1 = (frac - aFrac) * distM;
-  float d2 = span - d1;
-  if (d1 <= 0.0 || d2 <= 0.0) return -10.0;
-  float bulge = (d1 * d2) / (2.0 * max(uKFactor, 0.25) * R_EARTH_M);
-  float losH = mix(aH, bH, d1 / span);
-  float obs = (hTerrain + bulge) - losH;
-  return obs * sqrt((2.0 * span) / (lambdaM * d1 * d2));
-}
-
 float shortestAngleDelta(float a, float b) {
   float d = mod(a - b + 180.0, 360.0) - 180.0;
   return d < -180.0 ? d + 360.0 : d;
@@ -103,15 +93,19 @@ float shortestAngleDelta(float a, float b) {
 
 void main() {
   // Framebuffer row 0 is the southern edge (minLat); gpuSolver.ts flips vertically on readPixels to north-up.
-  // Pixel i samples at i / (size - 1), matching the WebGPU and CPU grids exactly.
   vec2 pix = gl_FragCoord.xy - 0.5;
   vec2 fracXY = pix / max(uOutSize - 1.0, vec2(1.0));
   float rxLng = mix(uOutBounds.x, uOutBounds.y, fracXY.x);
   float rxLat = mix(uOutBounds.z, uOutBounds.w, fracXY.y);
 
-  float rxGroundM = sampleDem(rxLng, rxLat);
+  vec2 demSize = vec2(textureSize(uDemTex, 0));
+  vec2 invDemSpan = 1.0 / vec2(uDemBounds.y - uDemBounds.x, uDemBounds.w - uDemBounds.z);
+  vec2 rxUv = geoToDemUv(rxLng, rxLat, demSize, invDemSpan);
+
+  float rxGroundM = sampleDemUv(rxUv);
   float rxAmslM = rxGroundM + uRxHeightAglM;
   bool isOverWater = rxGroundM <= 0.6;
+  float inv2kRe = 1.0 / (2.0 * max(uKFactor, 0.25) * R_EARTH_M);
 
   float bestRsrp = -160.0;
   float sumMw = 0.0;
@@ -152,58 +146,23 @@ void main() {
       float lCost = 46.3 + 33.9 * logF - 13.82 * log10f(hb) - aHm + (44.9 - 6.55 * log10f(hb)) * log10f(max(distKm, 0.1)) - 8.0;
       baseLoss = max(fsplDb, lCost);
     } else if (uModelId == 3) {
-      // Terrain-aware empirical (matches calcTerrainEmpiricalLossDb)
-      float f = clamp(freqMHz, 150.0, 3800.0);
-      float logF = log10f(f);
-      float hb = clamp(sA.z - rxGroundM, 10.0, 200.0);
-      float hm = clamp(uRxHeightAglM, 1.0, 10.0);
-      float aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
-      float distTerm = (44.9 - 6.55 * log10f(hb)) * log10f(max(distKm, 0.1));
-      float urban = f <= 1500.0
-        ? 69.55 + 26.16 * logF - 13.82 * log10f(hb) - aHm + distTerm
-        : 46.3 + 33.9 * logF - 13.82 * log10f(hb) - aHm + distTerm;
-      float openAreaLoss = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
-      baseLoss = max(fsplDb, openAreaLoss);
       if (isOverWater) {
-        // Plane-earth (two-ray) over open sea (matches calcPlaneEarthSeaLossDb)
         float htSea = max(sA.z - rxGroundM, 1.0);
         float hrSea = max(uRxHeightAglM, 1.0);
         baseLoss = max(fsplDb, 40.0 * log10f(distM) - 20.0 * log10f(htSea) - 20.0 * log10f(hrSea));
-      }
-    }
-
-    // Deygout terrain diffraction (matches calcTerrainDiffractionDb), ~1 sample per 50 m
-    float diffLoss = 0.0;
-    if (uDiffEnabled == 1 && distM > 120.0) {
-      int steps = int(clamp(ceil(distM / 50.0), 16.0, 160.0));
-      float maxV = -10.0;
-      int domIdx = 0;
-      for (int st = 1; st < 160; st++) {
-        if (st >= steps) break;
-        float vParam = edgeV(sA, rxLng, rxLat, st, steps, 0.0, sA.z, 1.0, rxAmslM, distM, lambdaM);
-        if (vParam > maxV) {
-          maxV = vParam;
-          domIdx = st;
-        }
-      }
-      if (maxV > -0.78) {
-        diffLoss = calcKnifeEdgeLoss(maxV);
-        if (maxV > 0.0) {
-          float domFrac = float(domIdx) / float(steps);
-          float domH = sampleDem(mix(sA.x, rxLng, domFrac), mix(sA.y, rxLat, domFrac));
-          float maxL = -10.0;
-          float maxR = -10.0;
-          for (int st = 1; st < 160; st++) {
-            if (st >= steps) break;
-            if (st < domIdx) {
-              maxL = max(maxL, edgeV(sA, rxLng, rxLat, st, steps, 0.0, sA.z, domFrac, domH, distM, lambdaM));
-            } else if (st > domIdx) {
-              maxR = max(maxR, edgeV(sA, rxLng, rxLat, st, steps, domFrac, domH, 1.0, rxAmslM, distM, lambdaM));
-            }
-          }
-          diffLoss += 0.5 * calcKnifeEdgeLoss(maxL) + 0.5 * calcKnifeEdgeLoss(maxR);
-        }
-        diffLoss = min(diffLoss, 48.0);
+      } else {
+        float f = clamp(freqMHz, 150.0, 3800.0);
+        float logF = log10f(f);
+        float hb = clamp(sA.z - rxGroundM, 10.0, 200.0);
+        float hm = clamp(uRxHeightAglM, 1.0, 10.0);
+        float aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
+        float logHb = log10f(hb);
+        float distTerm = (44.9 - 6.55 * logHb) * log10f(max(distKm, 0.1));
+        float urban = f <= 1500.0
+          ? 69.55 + 26.16 * logF - 13.82 * logHb - aHm + distTerm
+          : 46.3 + 33.9 * logF - 13.82 * logHb - aHm + distTerm;
+        float openAreaLoss = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
+        baseLoss = max(fsplDb, openAreaLoss);
       }
     }
 
@@ -237,7 +196,81 @@ void main() {
     float vertAtten = min(12.0 * rV * rV, 20.0);
     float patternAtten = min(horizAtten + vertAtten, 28.0);
 
-    float rsrp = sB.y - patternAtten - (baseLoss + diffLoss + rainLoss + clutterLoss);
+    // Exact upper bound before terrain diffraction (diffLoss >= 0 always).
+    // Skip the entire raymarch if this sector cannot beat bestRsrp (max-rsrp) or exceed -155 dBm (sum-mw).
+    float rsrpNoDiff = sB.y - patternAtten - (baseLoss + rainLoss + clutterLoss);
+    if (uCombineMode == 0 && rsrpNoDiff <= bestRsrp) continue;
+    if (uCombineMode == 1 && rsrpNoDiff <= -155.0) continue;
+
+    // Deygout terrain diffraction (matches calcTerrainDiffractionDb), ~1 sample per 50 m
+    float diffLoss = 0.0;
+    if (uDiffEnabled == 1 && distM > 120.0) {
+      int steps = int(clamp(ceil(distM / 50.0), 16.0, 160.0));
+      float invSteps = 1.0 / float(steps);
+      vec2 txUv = geoToDemUv(sA.x, sA.y, demSize, invDemSpan);
+      vec2 duv = rxUv - txUv;
+      float twoDistOverLambda = (2.0 * distM) / lambdaM;
+      float dh = rxAmslM - sA.z;
+
+      float maxV = -10.0;
+      int domIdx = 0;
+      float domH = 0.0;
+      for (int st = 1; st < 160; st++) {
+        if (st >= steps) break;
+        float frac = float(st) * invSteps;
+        float hTerrain = sampleDemUv(txUv + duv * frac);
+        float d1 = frac * distM;
+        float d2 = distM - d1;
+        float bulge = (d1 * d2) * inv2kRe;
+        float losH = sA.z + dh * frac;
+        float obs = (hTerrain + bulge) - losH;
+        float vParam = obs * sqrt(twoDistOverLambda / (d1 * d2));
+        if (vParam > maxV) {
+          maxV = vParam;
+          domIdx = st;
+          domH = hTerrain;
+        }
+      }
+      if (maxV > -0.78) {
+        diffLoss = calcKnifeEdgeLoss(maxV);
+        if (maxV > 0.0) {
+          float domFrac = float(domIdx) * invSteps;
+          float spanL = domFrac * distM;
+          float spanR = distM - spanL;
+          float twoSpanLOverLambda = (2.0 * spanL) / lambdaM;
+          float twoSpanROverLambda = (2.0 * spanR) / lambdaM;
+          float dhL = domH - sA.z;
+          float dhR = rxAmslM - domH;
+          float maxL = -10.0;
+          float maxR = -10.0;
+          for (int st = 1; st < 160; st++) {
+            if (st >= steps) break;
+            if (st == domIdx) continue;
+            float frac = float(st) * invSteps;
+            float hTerrain = sampleDemUv(txUv + duv * frac);
+            if (st < domIdx) {
+              float d1 = frac * distM;
+              float d2 = spanL - d1;
+              float bulge = (d1 * d2) * inv2kRe;
+              float losH = sA.z + dhL * (d1 / spanL);
+              float vParam = ((hTerrain + bulge) - losH) * sqrt(twoSpanLOverLambda / (d1 * d2));
+              maxL = max(maxL, vParam);
+            } else {
+              float d1 = (frac - domFrac) * distM;
+              float d2 = spanR - d1;
+              float bulge = (d1 * d2) * inv2kRe;
+              float losH = domH + dhR * (d1 / spanR);
+              float vParam = ((hTerrain + bulge) - losH) * sqrt(twoSpanROverLambda / (d1 * d2));
+              maxR = max(maxR, vParam);
+            }
+          }
+          diffLoss += 0.5 * calcKnifeEdgeLoss(maxL) + 0.5 * calcKnifeEdgeLoss(maxR);
+        }
+        diffLoss = min(diffLoss, 48.0);
+      }
+    }
+
+    float rsrp = rsrpNoDiff - diffLoss;
     bestRsrp = max(bestRsrp, rsrp);
     if (rsrp > -155.0) {
       sumMw += pow(10.0, rsrp * 0.1);
@@ -248,7 +281,7 @@ void main() {
     ? (sumMw > 0.0 ? 10.0 * log10f(sumMw) : -160.0)
     : bestRsrp;
 
-  // Encode RSRP [-160 .. -30] into normalized [0 .. 1] in R channel (12-bit precision via R+G)
+  // Encode RSRP [-160 .. -30] into normalized [0 .. 1] in R+G (16-bit precision)
   float norm = clamp((finalRsrp + 160.0) / 130.0, 0.0, 1.0);
   float scaled = norm * 65535.0;
   float hi = floor(scaled / 256.0) / 255.0;

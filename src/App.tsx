@@ -1,18 +1,32 @@
-import { useEffect } from 'react';
-import { BackhaulDrawer } from './components/BackhaulDrawer';
+import { lazy, Suspense, useEffect } from 'react';
 import { BarangayScorecard } from './components/BarangayScorecard';
-import { ExportPanel } from './components/ExportPanel';
 import { FloatingHud } from './components/FloatingHud';
-import { HelpGuide } from './components/HelpGuide';
 import { LeftPanel } from './components/LeftPanel';
-import { MethodologyDialog } from './components/MethodologyDialog';
 import { SignalLegend } from './components/SignalLegend';
 import { StatusBanner } from './components/StatusBanner';
 import { MapViewport } from './map/MapViewport';
 import { useSimStore, type ComparisonMode } from './store/useSimStore';
 
+// Lazy-load secondary drawers and dialogs (keeps uPlot and modal code off initial critical path)
+const BackhaulDrawer = lazy(() =>
+  import('./components/BackhaulDrawer').then((m) => ({ default: m.BackhaulDrawer }))
+);
+const MethodologyDialog = lazy(() =>
+  import('./components/MethodologyDialog').then((m) => ({ default: m.MethodologyDialog }))
+);
+const ExportPanel = lazy(() =>
+  import('./components/ExportPanel').then((m) => ({ default: m.ExportPanel }))
+);
+const HelpGuide = lazy(() =>
+  import('./components/HelpGuide').then((m) => ({ default: m.HelpGuide }))
+);
+
 export function App() {
   const uiTheme = useSimStore((s) => s.uiTheme);
+  const backhaulOpen = useSimStore((s) => s.backhaulOpen);
+  const methodologyOpen = useSimStore((s) => s.methodologyOpen);
+  const exportOpen = useSimStore((s) => s.exportOpen);
+  const helpOpen = useSimStore((s) => s.helpOpen);
 
   // Sync Crisp Light / Dark Glass theme attribute on <html>
   useEffect(() => {
@@ -76,10 +90,12 @@ export function App() {
       <SignalLegend />
       <LeftPanel />
       <BarangayScorecard />
-      <BackhaulDrawer />
-      <MethodologyDialog />
-      <ExportPanel />
-      <HelpGuide />
+      <Suspense fallback={null}>
+        {backhaulOpen && <BackhaulDrawer />}
+        {methodologyOpen && <MethodologyDialog />}
+        {exportOpen && <ExportPanel />}
+        {helpOpen && <HelpGuide />}
+      </Suspense>
     </main>
   );
 }

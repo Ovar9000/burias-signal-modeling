@@ -78,8 +78,11 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   private pulseRings: AnimatedPulseRing[] = [];
   private spinRings: AnimatedSpinRing[] = [];
   private beaconGlows: AnimatedBeaconGlow[] = [];
-  private animTimerId: number | null = null;
+  private animRafId: number | null = null;
+  private lastAnimRepaintMs = 0;
   private reducedMotion = false;
+  private towerGroupsById = new Map<string, THREE.Group>();
+  private lobeGroupsByTowerId = new Map<string, THREE.Group>();
 
   // Floating-origin Mercator anchor at Burias Island
   private originMerc = maplibregl.MercatorCoordinate.fromLngLat(
@@ -131,29 +134,59 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     }
 
     if (!this.reducedMotion) {
-      this.animTimerId = window.setInterval(() => {
+      const tick = (now: number) => {
+        this.animRafId = window.requestAnimationFrame(tick);
         if (document.visibilityState === 'visible' && this.pulseRings.length > 0) {
-          this.map?.triggerRepaint();
+          // Smooth ~30 fps pulse repaint synced cleanly to display vsync (no setInterval drift)
+          if (now - this.lastAnimRepaintMs >= 30) {
+            this.lastAnimRepaintMs = now;
+            this.map?.triggerRepaint();
+          }
         }
-      }, 38);
+      };
+      this.animRafId = window.requestAnimationFrame(tick);
     }
   }
 
   onRemove(): void {
-    if (this.animTimerId !== null) {
-      window.clearInterval(this.animTimerId);
-      this.animTimerId = null;
+    if (this.animRafId !== null) {
+      window.cancelAnimationFrame(this.animRafId);
+      this.animRafId = null;
     }
     this.clearGroup(this.baselineGroup);
     this.clearGroup(this.towerGroup);
     this.clearGroup(this.lobeGroup);
     this.clearGroup(this.fresnelGroup);
+    this.towerGroupsById.clear();
+    this.lobeGroupsByTowerId.clear();
     this.pulseRings = [];
     this.spinRings = [];
     this.beaconGlows = [];
     this.renderer?.dispose();
     this.renderer = null;
     this.map = null;
+  }
+
+  /**
+   * O(1) position update during interactive 60fps tower drag — moves the tower mesh and its
+   * lobe sub-group directly without tearing down or rebuilding any Three.js geometries.
+   */
+  moveTowerFast(
+    towerId: string,
+    lng: number,
+    lat: number,
+    groundElevationM: number,
+    terrainExaggeration: number
+  ): void {
+    const grp = this.towerGroupsById.get(towerId);
+    if (!grp) return;
+    const basePos = this.lngLatAltToLocal(lng, lat, groundElevationM * terrainExaggeration);
+    grp.position.copy(basePos);
+    const lobeGrp = this.lobeGroupsByTowerId.get(towerId);
+    if (lobeGrp) {
+      lobeGrp.position.copy(basePos);
+    }
+    this.map?.triggerRepaint();
   }
 
   private lngLatAltToLocal(lng: number, lat: number, altM: number): THREE.Vector3 {
@@ -186,6 +219,8 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     this.clearGroup(this.towerGroup);
     this.clearGroup(this.lobeGroup);
     this.clearGroup(this.fresnelGroup);
+    this.towerGroupsById.clear();
+    this.lobeGroupsByTowerId.clear();
     this.pulseRings = [];
     this.spinRings = [];
     this.beaconGlows = [];
@@ -229,10 +264,14 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
           : isLight
           ? '#0284c7'
           : '#38d9f5';
+        const towerLobeGrp = new THREE.Group();
+        towerLobeGrp.position.copy(basePos);
         for (const sec of tower.sectors) {
           if (!sec.enabled) continue;
-          this.buildHolographicSectorLobe(lobeHex, sec, basePos, visualMastH, isSelected);
+          this.buildHolographicSectorLobe(lobeHex, sec, towerLobeGrp, visualMastH, isSelected);
         }
+        this.lobeGroup.add(towerLobeGrp);
+        this.lobeGroupsByTowerId.set(tower.id, towerLobeGrp);
       }
     });
 
@@ -738,6 +777,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     }
 
     this.towerGroup.add(group);
+    this.towerGroupsById.set(tower.id, group);
   }
 
   /**
@@ -747,7 +787,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   private buildHolographicSectorLobe(
     lobeColorHex: string,
     sector: SectorAntenna,
-    basePos: THREE.Vector3,
+    parentGroup: THREE.Group,
     mastH: number,
     isSelected: boolean
   ): void {
@@ -814,7 +854,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     geo.setIndex(indices);
     geo.computeVertexNormals();
 
-    const origin = new THREE.Vector3(basePos.x, basePos.y, basePos.z + mastH - 12);
+    const origin = new THREE.Vector3(0, 0, mastH - 12);
     const color = new THREE.Color(lobeColorHex);
 
     // Smooth translucent holographic shell (no ugly triangle wireframe clutter!)
@@ -827,7 +867,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     });
     const mesh = new THREE.Mesh(geo, shellMat);
     mesh.position.copy(origin);
-    this.lobeGroup.add(mesh);
+    parentGroup.add(mesh);
 
     // Clean architectural meridian contour arcs along the horizontal equator & main ridge
     const arcMat = new THREE.LineBasicMaterial({
@@ -839,7 +879,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     for (let iu = 0; iu <= uSegs; iu++) {
       eqPts.push(samplePoint(iu / uSegs, 0.5).add(origin));
     }
-    this.lobeGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(eqPts), arcMat));
+    parentGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(eqPts), arcMat));
 
     if (!isOmni) {
       // Crisp boresight laser vector line from phased-array face to lobe apex
@@ -849,7 +889,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
         transparent: true,
         opacity: isSelected ? 0.82 : 0.52,
       });
-      this.lobeGroup.add(
+      parentGroup.add(
         new THREE.Line(new THREE.BufferGeometry().setFromPoints([origin, apex]), boreMat)
       );
 
@@ -858,7 +898,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       for (let iv = 0; iv <= vSegs; iv++) {
         vertPts.push(samplePoint(0.5, iv / vSegs).add(origin));
       }
-      this.lobeGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(vertPts), arcMat));
+      parentGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(vertPts), arcMat));
     }
   }
 

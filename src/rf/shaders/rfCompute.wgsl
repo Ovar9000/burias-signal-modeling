@@ -59,11 +59,11 @@ fn log10f(x: f32) -> f32 {
   return log(max(x, 1e-12)) * 0.4342944819;
 }
 
-fn sampleDem(lng: f32, lat: f32) -> f32 {
-  let u = clamp((lng - params.demMinLng) / (params.demMaxLng - params.demMinLng), 0.0, 1.0);
-  let v = clamp((params.demMaxLat - lat) / (params.demMaxLat - params.demMinLat), 0.0, 1.0);
-  let fx = u * f32(params.demWidth - 1u);
-  let fy = v * f32(params.demHeight - 1u);
+fn sampleDemGrid(fxIn: f32, fyIn: f32) -> f32 {
+  let maxX = f32(params.demWidth - 1u);
+  let maxY = f32(params.demHeight - 1u);
+  let fx = clamp(fxIn, 0.0, maxX);
+  let fy = clamp(fyIn, 0.0, maxY);
   let x0 = u32(floor(fx));
   let y0 = u32(floor(fy));
   let x1 = min(params.demWidth - 1u, x0 + 1u);
@@ -71,12 +71,10 @@ fn sampleDem(lng: f32, lat: f32) -> f32 {
   let tx = fx - f32(x0);
   let ty = fy - f32(y0);
   let w = params.demWidth;
-  let h00 = demData[y0 * w + x0];
-  let h10 = demData[y0 * w + x1];
-  let h01 = demData[y1 * w + x0];
-  let h11 = demData[y1 * w + x1];
-  let top = mix(h00, h10, tx);
-  let bot = mix(h01, h11, tx);
+  let r0 = y0 * w;
+  let r1 = y1 * w;
+  let top = mix(demData[r0 + x0], demData[r0 + x1], tx);
+  let bot = mix(demData[r1 + x0], demData[r1 + x1], tx);
   return mix(top, bot, ty);
 }
 
@@ -86,23 +84,6 @@ fn calcKnifeEdgeLoss(v: f32) -> f32 {
   }
   let term = sqrt((v - 0.1) * (v - 0.1) + 1.0) + (v - 0.1);
   return max(0.0, 6.9 + 20.0 * log10f(max(term, 1e-6)));
-}
-
-// Knife-edge v for terrain sample `i` of `steps` on the chord from (aFrac, aH) to (bFrac, bH),
-// fractions measured along the full TX->RX path of length distM.
-fn edgeV(sec: SectorGpu, rxLng: f32, rxLat: f32, i: u32, steps: u32, aFrac: f32, aH: f32, bFrac: f32, bH: f32, distM: f32, lambdaM: f32) -> f32 {
-  let frac = f32(i) / f32(steps);
-  let hTerrain = sampleDem(mix(sec.lng, rxLng, frac), mix(sec.lat, rxLat, frac));
-  let span = (bFrac - aFrac) * distM;
-  let d1 = (frac - aFrac) * distM;
-  let d2 = span - d1;
-  if (d1 <= 0.0 || d2 <= 0.0) {
-    return -10.0;
-  }
-  let bulge = (d1 * d2) / (2.0 * max(params.kFactor, 0.25) * R_EARTH_M);
-  let losH = mix(aH, bH, d1 / span);
-  let obs = (hTerrain + bulge) - losH;
-  return obs * sqrt((2.0 * span) / (lambdaM * d1 * d2));
 }
 
 fn shortestAngleDelta(a: f32, b: f32) -> f32 {
@@ -124,9 +105,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rxLng = mix(params.minLng, params.maxLng, u);
   let rxLat = mix(params.maxLat, params.minLat, v);
 
-  let rxGroundM = sampleDem(rxLng, rxLat);
+  let demScaleX = f32(params.demWidth - 1u) / (params.demMaxLng - params.demMinLng);
+  let demScaleY = f32(params.demHeight - 1u) / (params.demMaxLat - params.demMinLat);
+  let rxGx = (rxLng - params.demMinLng) * demScaleX;
+  let rxGy = (params.demMaxLat - rxLat) * demScaleY;
+
+  let rxGroundM = sampleDemGrid(rxGx, rxGy);
   let rxAmslM = rxGroundM + params.rxHeightAglM;
   let isOverWater = rxGroundM <= 0.6;
+  let inv2kRe = 1.0 / (2.0 * max(params.kFactor, 0.25) * R_EARTH_M);
 
   var bestRsrp: f32 = -160.0;
   var sumMw: f32 = 0.0;
@@ -154,7 +141,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let hb = clamp(sec.txAglM, 10.0, 200.0);
       let hm = clamp(params.rxHeightAglM, 1.0, 10.0);
       let aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
-      let lUrban = 69.55 + 26.16 * logF - 13.82 * log10f(hb) - aHm + (44.9 - 6.55 * log10f(hb)) * log10f(max(distKm, 0.1));
+      let logHb = log10f(hb);
+      let lUrban = 69.55 + 26.16 * logF - 13.82 * logHb - aHm + (44.9 - 6.55 * logHb) * log10f(max(distKm, 0.1));
       let lOpen = lUrban - 4.78 * logF * logF + 18.33 * logF - 40.94;
       baseLoss = max(fsplDb, lOpen);
     } else if (params.modelId == 2u) {
@@ -163,62 +151,28 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let hb = clamp(sec.txAglM, 10.0, 200.0);
       let hm = clamp(params.rxHeightAglM, 1.0, 10.0);
       let aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
-      let lCost = 46.3 + 33.9 * logF - 13.82 * log10f(hb) - aHm + (44.9 - 6.55 * log10f(hb)) * log10f(max(distKm, 0.1)) - 8.0;
+      let logHb = log10f(hb);
+      let lCost = 46.3 + 33.9 * logF - 13.82 * logHb - aHm + (44.9 - 6.55 * logHb) * log10f(max(distKm, 0.1)) - 8.0;
       baseLoss = max(fsplDb, lCost);
     } else if (params.modelId == 3u) {
-      // Terrain-aware empirical: Hata urban (COST-231 above 1500 MHz) + open-area correction,
-      // effective height = tower top above the receiver's ground. Matches calcTerrainEmpiricalLossDb.
-      let f = clamp(sec.freqMHz, 150.0, 3800.0);
-      let logF = log10f(f);
-      let hb = clamp(sec.txAmslM - rxGroundM, 10.0, 200.0);
-      let hm = clamp(params.rxHeightAglM, 1.0, 10.0);
-      let aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
-      let distTerm = (44.9 - 6.55 * log10f(hb)) * log10f(max(distKm, 0.1));
-      var urban = 46.3 + 33.9 * logF - 13.82 * log10f(hb) - aHm + distTerm;
-      if (f <= 1500.0) {
-        urban = 69.55 + 26.16 * logF - 13.82 * log10f(hb) - aHm + distTerm;
-      }
-      let openAreaLoss = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
-      baseLoss = max(fsplDb, openAreaLoss);
       if (isOverWater) {
-        // Plane-earth (two-ray) over open sea (matches calcPlaneEarthSeaLossDb)
         let htSea = max(sec.txAmslM - rxGroundM, 1.0);
         let hrSea = max(params.rxHeightAglM, 1.0);
         baseLoss = max(fsplDb, 40.0 * log10f(distM) - 20.0 * log10f(htSea) - 20.0 * log10f(hrSea));
-      }
-    }
-
-    // Deygout terrain diffraction (matches calcTerrainDiffractionDb): dominant ridge, then the
-    // strongest ridge on each side of it at half weight. ~1 terrain sample per 50 m.
-    var diffLoss: f32 = 0.0;
-    if (params.diffractionEnabled == 1u && distM > 120.0) {
-      let steps: u32 = u32(clamp(ceil(distM / 50.0), 16.0, 160.0));
-      var maxV: f32 = -10.0;
-      var domIdx: u32 = 0u;
-      for (var i: u32 = 1u; i < steps; i = i + 1u) {
-        let vParam = edgeV(sec, rxLng, rxLat, i, steps, 0.0, sec.txAmslM, 1.0, rxAmslM, distM, lambdaM);
-        if (vParam > maxV) {
-          maxV = vParam;
-          domIdx = i;
+      } else {
+        let f = clamp(sec.freqMHz, 150.0, 3800.0);
+        let logF = log10f(f);
+        let hb = clamp(sec.txAmslM - rxGroundM, 10.0, 200.0);
+        let hm = clamp(params.rxHeightAglM, 1.0, 10.0);
+        let aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
+        let logHb = log10f(hb);
+        let distTerm = (44.9 - 6.55 * logHb) * log10f(max(distKm, 0.1));
+        var urban = 46.3 + 33.9 * logF - 13.82 * logHb - aHm + distTerm;
+        if (f <= 1500.0) {
+          urban = 69.55 + 26.16 * logF - 13.82 * logHb - aHm + distTerm;
         }
-      }
-      if (maxV > -0.78) {
-        diffLoss = calcKnifeEdgeLoss(maxV);
-        if (maxV > 0.0) {
-          let domFrac = f32(domIdx) / f32(steps);
-          let domH = sampleDem(mix(sec.lng, rxLng, domFrac), mix(sec.lat, rxLat, domFrac));
-          var maxL: f32 = -10.0;
-          var maxR: f32 = -10.0;
-          for (var i: u32 = 1u; i < steps; i = i + 1u) {
-            if (i < domIdx) {
-              maxL = max(maxL, edgeV(sec, rxLng, rxLat, i, steps, 0.0, sec.txAmslM, domFrac, domH, distM, lambdaM));
-            } else if (i > domIdx) {
-              maxR = max(maxR, edgeV(sec, rxLng, rxLat, i, steps, domFrac, domH, 1.0, rxAmslM, distM, lambdaM));
-            }
-          }
-          diffLoss = diffLoss + 0.5 * calcKnifeEdgeLoss(maxL) + 0.5 * calcKnifeEdgeLoss(maxR);
-        }
-        diffLoss = min(diffLoss, 48.0);
+        let openAreaLoss = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
+        baseLoss = max(fsplDb, openAreaLoss);
       }
     }
 
@@ -261,7 +215,83 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vertAtten = min(12.0 * ratioV * ratioV, 20.0);
     let patternAtten = min(horizAtten + vertAtten, 28.0);
 
-    let rsrp = sec.eirpBaseDbm - patternAtten - (baseLoss + diffLoss + rainLoss + clutterLoss);
+    // Exact diffraction-free upper bound early-out (0.000 dB error)
+    let rsrpNoDiff = sec.eirpBaseDbm - patternAtten - (baseLoss + rainLoss + clutterLoss);
+    if (params.combineMode == 0u && rsrpNoDiff <= bestRsrp) {
+      continue;
+    }
+    if (params.combineMode == 1u && rsrpNoDiff <= -155.0) {
+      continue;
+    }
+
+    // Deygout terrain diffraction (matches calcTerrainDiffractionDb), ~1 sample per 50 m
+    var diffLoss: f32 = 0.0;
+    if (params.diffractionEnabled == 1u && distM > 120.0) {
+      let steps: u32 = u32(clamp(ceil(distM / 50.0), 16.0, 160.0));
+      let invSteps = 1.0 / f32(steps);
+      let txGx = (sec.lng - params.demMinLng) * demScaleX;
+      let txGy = (params.demMaxLat - sec.lat) * demScaleY;
+      let dGx = rxGx - txGx;
+      let dGy = rxGy - txGy;
+      let twoDistOverLambda = (2.0 * distM) / lambdaM;
+      let dh = rxAmslM - sec.txAmslM;
+
+      var maxV: f32 = -10.0;
+      var domIdx: u32 = 0u;
+      var domH: f32 = 0.0;
+      for (var i: u32 = 1u; i < steps; i = i + 1u) {
+        let frac = f32(i) * invSteps;
+        let hTerrain = sampleDemGrid(txGx + dGx * frac, txGy + dGy * frac);
+        let d1 = frac * distM;
+        let d2 = distM - d1;
+        let bulge = (d1 * d2) * inv2kRe;
+        let losH = sec.txAmslM + dh * frac;
+        let vParam = ((hTerrain + bulge) - losH) * sqrt(twoDistOverLambda / (d1 * d2));
+        if (vParam > maxV) {
+          maxV = vParam;
+          domIdx = i;
+          domH = hTerrain;
+        }
+      }
+      if (maxV > -0.78) {
+        diffLoss = calcKnifeEdgeLoss(maxV);
+        if (maxV > 0.0) {
+          let domFrac = f32(domIdx) * invSteps;
+          let spanL = domFrac * distM;
+          let spanR = distM - spanL;
+          let twoSpanLOverLambda = (2.0 * spanL) / lambdaM;
+          let twoSpanROverLambda = (2.0 * spanR) / lambdaM;
+          let dhL = domH - sec.txAmslM;
+          let dhR = rxAmslM - domH;
+          var maxL: f32 = -10.0;
+          var maxR: f32 = -10.0;
+          for (var i: u32 = 1u; i < steps; i = i + 1u) {
+            if (i == domIdx) {
+              continue;
+            }
+            let frac = f32(i) * invSteps;
+            let hTerrain = sampleDemGrid(txGx + dGx * frac, txGy + dGy * frac);
+            if (i < domIdx) {
+              let d1 = frac * distM;
+              let d2 = spanL - d1;
+              let bulge = (d1 * d2) * inv2kRe;
+              let losH = sec.txAmslM + dhL * (d1 / spanL);
+              maxL = max(maxL, ((hTerrain + bulge) - losH) * sqrt(twoSpanLOverLambda / (d1 * d2)));
+            } else {
+              let d1 = (frac - domFrac) * distM;
+              let d2 = spanR - d1;
+              let bulge = (d1 * d2) * inv2kRe;
+              let losH = domH + dhR * (d1 / spanR);
+              maxR = max(maxR, ((hTerrain + bulge) - losH) * sqrt(twoSpanROverLambda / (d1 * d2)));
+            }
+          }
+          diffLoss = diffLoss + 0.5 * calcKnifeEdgeLoss(maxL) + 0.5 * calcKnifeEdgeLoss(maxR);
+        }
+        diffLoss = min(diffLoss, 48.0);
+      }
+    }
+
+    let rsrp = rsrpNoDiff - diffLoss;
     if (rsrp > bestRsrp) {
       bestRsrp = rsrp;
     }

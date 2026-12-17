@@ -31,6 +31,235 @@ const LOCAL_TERRARIUM = '/data/dem-pack';
 const AWS_TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 
 const tileCache = new Map<string, Float32Array>();
+const prebakedCache = new Map<string, Promise<DemGrid | null>>();
+
+/** Shared offscreen 256x256 canvas reused across Terrarium tile decodes (fallback path). */
+let sharedDecodeCtx: CanvasRenderingContext2D | null = null;
+function getDecodeCtx(): CanvasRenderingContext2D | null {
+  if (sharedDecodeCtx) return sharedDecodeCtx;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  sharedDecodeCtx = canvas.getContext('2d', { willReadFrequently: true });
+  return sharedDecodeCtx;
+}
+
+/**
+ * Decode a compact `.bdem` v1 binary DEM buffer (64-byte header + deflate-raw row-delta uint16).
+ * Matches `scripts/build_dem_pack_binary.py` with ~3-4 mm vertical precision and exact 0 m sea level.
+ */
+export async function decodeBdemBuffer(buf: ArrayBuffer): Promise<DemGrid> {
+  if (buf.byteLength < 64) {
+    throw new Error('Invalid BDEM buffer: too short');
+  }
+  const view = new DataView(buf);
+  const magic =
+    String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  if (magic !== 'BDEM') {
+    throw new Error(`Invalid BDEM magic: ${magic}`);
+  }
+  const version = view.getUint16(4, true);
+  if (version !== 1) {
+    throw new Error(`Unsupported BDEM version: ${version}`);
+  }
+  const width = view.getUint32(8, true);
+  const height = view.getUint32(12, true);
+  const zoom = view.getUint32(16, true);
+  const minLng = view.getFloat64(20, true);
+  const minLat = view.getFloat64(28, true);
+  const maxLng = view.getFloat64(36, true);
+  const maxLat = view.getFloat64(44, true);
+  const minElevationM = view.getFloat32(52, true);
+  const maxElevationM = view.getFloat32(56, true);
+  const scale = view.getFloat32(60, true);
+
+  const compressed = new Uint8Array(buf, 64);
+  const ds = new DecompressionStream('deflate-raw');
+  const rawBuf = await new Response(new Blob([compressed]).stream().pipeThrough(ds)).arrayBuffer();
+  const deltas = new Uint16Array(rawBuf);
+  const total = width * height;
+  if (deltas.length < total) {
+    throw new Error(`BDEM payload truncated: got ${deltas.length}, expected ${total}`);
+  }
+
+  const elevations = new Float32Array(total);
+  for (let row = 0; row < height; row++) {
+    const off = row * width;
+    let acc = deltas[off];
+    elevations[off] = minElevationM + acc * scale;
+    for (let col = 1; col < width; col++) {
+      acc = (acc + deltas[off + col]) & 0xffff;
+      elevations[off + col] = minElevationM + acc * scale;
+    }
+  }
+
+  return {
+    width,
+    height,
+    bounds: { minLng, minLat, maxLng, maxLat },
+    elevations,
+    zoom,
+    source: 'offline-pack',
+    minElevationM,
+    maxElevationM,
+  };
+}
+
+/** Inline Web Worker source for parallel off-main-thread .bdem fetch + deflate-raw + delta decode. */
+const BDEM_WORKER_CODE = `
+self.onmessage = async (ev) => {
+  const { id, url } = ev.data;
+  try {
+    const resp = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    if (!resp.ok) { self.postMessage({ id, grid: null }); return; }
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength < 64) { self.postMessage({ id, grid: null }); return; }
+    const view = new DataView(buf);
+    if (
+      view.getUint8(0) !== 66 || view.getUint8(1) !== 68 ||
+      view.getUint8(2) !== 69 || view.getUint8(3) !== 77 ||
+      view.getUint16(4, true) !== 1
+    ) {
+      self.postMessage({ id, grid: null });
+      return;
+    }
+    const width = view.getUint32(8, true);
+    const height = view.getUint32(12, true);
+    const zoom = view.getUint32(16, true);
+    const minLng = view.getFloat64(20, true);
+    const minLat = view.getFloat64(28, true);
+    const maxLng = view.getFloat64(36, true);
+    const maxLat = view.getFloat64(44, true);
+    const minElevationM = view.getFloat32(52, true);
+    const maxElevationM = view.getFloat32(56, true);
+    const scale = view.getFloat32(60, true);
+
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    writer.write(new Uint8Array(buf, 64));
+    writer.close();
+    const rawBuf = await new Response(ds.readable).arrayBuffer();
+    const deltas = new Uint16Array(rawBuf);
+    const total = width * height;
+    const elevations = new Float32Array(total);
+    for (let row = 0; row < height; row++) {
+      const off = row * width;
+      let acc = deltas[off];
+      elevations[off] = minElevationM + acc * scale;
+      for (let col = 1; col < width; col++) {
+        acc = (acc + deltas[off + col]) & 0xffff;
+        elevations[off + col] = minElevationM + acc * scale;
+      }
+    }
+    self.postMessage({
+      id,
+      grid: {
+        width,
+        height,
+        bounds: { minLng, minLat, maxLng, maxLat },
+        elevations,
+        zoom,
+        source: 'offline-pack',
+        minElevationM,
+        maxElevationM,
+      },
+    }, [elevations.buffer]);
+  } catch {
+    self.postMessage({ id, grid: null });
+  }
+};
+`;
+
+let bdemWorkerBlobUrl: string | null = null;
+
+function decodeBdemInWorker(url: string): Promise<DemGrid | null> {
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      if (!bdemWorkerBlobUrl) {
+        bdemWorkerBlobUrl = URL.createObjectURL(
+          new Blob([BDEM_WORKER_CODE], { type: 'application/javascript' })
+        );
+      }
+      const absUrl = typeof location !== 'undefined' ? new URL(url, location.href).href : url;
+      const worker = new Worker(bdemWorkerBlobUrl);
+      const timer = setTimeout(() => {
+        worker.terminate();
+        resolve(null);
+      }, 10000);
+      worker.onmessage = (ev: MessageEvent<{ grid: DemGrid | null }>) => {
+        clearTimeout(timer);
+        worker.terminate();
+        resolve(ev.data?.grid ?? null);
+      };
+      worker.onerror = () => {
+        clearTimeout(timer);
+        worker.terminate();
+        resolve(null);
+      };
+      worker.postMessage({ id: 1, url: absUrl });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/** Fetch and decode a pre-baked `.bdem` asset off the main thread with in-flight deduplication. */
+export function loadPrebakedDem(url: string): Promise<DemGrid | null> {
+  const existing = prebakedCache.get(url);
+  if (existing) return existing;
+  const p = (async (): Promise<DemGrid | null> => {
+    try {
+      if (typeof fetch === 'undefined' || typeof DecompressionStream === 'undefined') return null;
+      // Prefer parallel off-main-thread Web Worker decoding (zero-copy Float32Array transfer)
+      const workerGrid = await decodeBdemInWorker(url);
+      if (workerGrid) return workerGrid;
+      const resp = await fetch(url, { mode: 'cors', credentials: 'omit' });
+      if (!resp.ok) return null;
+      const buf = await resp.arrayBuffer();
+      if (buf.byteLength < 64) return null;
+      return await decodeBdemBuffer(buf);
+    } catch {
+      return null;
+    }
+  })();
+  prebakedCache.set(url, p);
+  return p;
+}
+
+function boundsMatch(a: DemBounds, b: DemBounds): boolean {
+  return (
+    Math.abs(a.minLng - b.minLng) < 1e-6 &&
+    Math.abs(a.minLat - b.minLat) < 1e-6 &&
+    Math.abs(a.maxLng - b.maxLng) < 1e-6 &&
+    Math.abs(a.maxLat - b.maxLat) < 1e-6
+  );
+}
+
+const PREBAKED_CATALOG: ReadonlyArray<{
+  url: string;
+  bounds: DemBounds;
+  width: number;
+  height: number;
+  hiZoom: number;
+}> = [
+  {
+    url: '/data/burias-dem-regional.bdem',
+    bounds: { minLng: 122.64, minLat: 12.78, maxLng: 123.34, maxLat: 13.54 },
+    width: 2048,
+    height: 2048,
+    hiZoom: 13,
+  },
+  {
+    url: '/data/burias-dem-visual.bdem',
+    bounds: { minLng: 122.74, minLat: 12.82, maxLng: 123.32, maxLat: 13.30 },
+    width: 2600,
+    height: 2150,
+    hiZoom: 13,
+  },
+];
 
 export function decodeTerrariumRgb(r: number, g: number, b: number): number {
   return r * 256 + g + b / 256 - 32768;
@@ -78,10 +307,7 @@ async function loadTerrariumTile(
   }
   if (!bitmap) return null;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = getDecodeCtx();
   if (!ctx) return null;
   ctx.drawImage(bitmap, 0, 0, 256, 256);
   bitmap.close();
@@ -98,33 +324,32 @@ async function loadTerrariumTile(
   return { data: elev, fromLocal };
 }
 
-/**
- * Bilinear sample from a map of decoded 256x256 tiles at zoom `z`.
- * Seamlessly interpolates across tile boundaries when neighbor tiles exist.
- */
-function sampleTilePyramidBilinear(
-  tileMap: Map<string, Float32Array>,
-  lng: number,
-  lat: number,
-  zoom: number
+interface TileGrid {
+  xMin: number;
+  yMin: number;
+  nx: number;
+  ny: number;
+  tiles: Array<Float32Array | null>;
+}
+
+/** Fast flat-array bilinear sample (no string allocations, row gy/y0/fy hoisted). */
+function sampleTileGridBilinear(
+  grid: TileGrid,
+  gx: number,
+  y0: number,
+  fy: number
 ): number | null {
-  const txFloat = lngToTileXFloat(lng, zoom);
-  const tyFloat = latToTileYFloat(lat, zoom);
-  const gx = txFloat * 256 - 0.5;
-  const gy = tyFloat * 256 - 0.5;
   const x0 = Math.floor(gx);
-  const y0 = Math.floor(gy);
   const fx = gx - x0;
-  const fy = gy - y0;
+  const { xMin, yMin, nx, ny, tiles } = grid;
 
   const readPx = (px: number, py: number): number | null => {
-    const tx = Math.floor(px / 256);
-    const ty = Math.floor(py / 256);
-    const tile = tileMap.get(`${tx}/${ty}`);
+    const tx = (px >> 8) - xMin;
+    const ty = (py >> 8) - yMin;
+    if (tx < 0 || ty < 0 || tx >= nx || ty >= ny) return null;
+    const tile = tiles[ty * nx + tx];
     if (!tile) return null;
-    const lx = ((px % 256) + 256) % 256;
-    const ly = ((py % 256) + 256) % 256;
-    return tile[ly * 256 + lx];
+    return tile[((py & 255) << 8) | (px & 255)];
   };
 
   const h00 = readPx(x0, y0);
@@ -161,11 +386,13 @@ export const BURIAS_ISLAND_HIRES_BOUNDS: DemBounds = {
 async function loadTileRange(
   bounds: DemBounds,
   zoom: number
-): Promise<{ tileMap: Map<string, Float32Array>; localCount: number; remoteCount: number }> {
+): Promise<{ tileGrid: TileGrid; localCount: number; remoteCount: number }> {
   const xMin = Math.floor(lngToTileXFloat(bounds.minLng, zoom));
   const xMax = Math.floor(lngToTileXFloat(bounds.maxLng, zoom));
   const yMin = Math.floor(latToTileYFloat(bounds.maxLat, zoom));
   const yMax = Math.floor(latToTileYFloat(bounds.minLat, zoom));
+  const nx = xMax - xMin + 1;
+  const ny = yMax - yMin + 1;
 
   const tilePromises: Array<
     Promise<{ x: number; y: number; tile: { data: Float32Array; fromLocal: boolean } | null }>
@@ -180,19 +407,19 @@ async function loadTileRange(
   }
 
   const loaded = await Promise.all(tilePromises);
-  const tileMap = new Map<string, Float32Array>();
+  const tiles = new Array<Float32Array | null>(nx * ny).fill(null);
   let localCount = 0;
   let remoteCount = 0;
 
   for (const item of loaded) {
     if (item.tile) {
-      tileMap.set(`${item.x}/${item.y}`, item.tile.data);
+      tiles[(item.y - yMin) * nx + (item.x - xMin)] = item.tile.data;
       if (item.tile.fromLocal) localCount++;
       else remoteCount++;
     }
   }
 
-  return { tileMap, localCount, remoteCount };
+  return { tileGrid: { xMin, yMin, nx, ny, tiles }, localCount, remoteCount };
 }
 
 /**
@@ -400,6 +627,20 @@ export async function loadDemGrid(
   zoom = 12,
   highResOverlay?: { bounds: DemBounds; zoom: number }
 ): Promise<DemGrid> {
+  // Fast path: load pre-baked single-file .bdem binary (1 HTTP request, ~15-25ms decode)
+  const effectiveZoom = highResOverlay ? highResOverlay.zoom : zoom;
+  const prebaked = PREBAKED_CATALOG.find(
+    (entry) =>
+      entry.width === width &&
+      entry.height === height &&
+      entry.hiZoom === effectiveZoom &&
+      boundsMatch(entry.bounds, bounds)
+  );
+  if (prebaked) {
+    const fastGrid = await loadPrebakedDem(prebaked.url);
+    if (fastGrid) return fastGrid;
+  }
+
   const [baseResult, hiResult] = await Promise.all([
     loadTileRange(bounds, zoom),
     highResOverlay ? loadTileRange(highResOverlay.bounds, highResOverlay.zoom) : Promise.resolve(null),
@@ -414,32 +655,54 @@ export async function loadDemGrid(
 
   const hiBounds = highResOverlay?.bounds;
   const hiZoom = highResOverlay?.zoom ?? zoom;
-  const hiMap = hiResult?.tileMap;
+  const hiGrid = hiResult?.tileGrid;
+  const baseGrid = baseResult.tileGrid;
+
+  // Precompute per-column lng & tile-x coordinates (hoisted outside row loop)
+  const colLng = new Float64Array(width);
+  const colBaseGx = new Float64Array(width);
+  const colHiGx = hiGrid ? new Float64Array(width) : null;
+  const baseScale = (1 << zoom) * 256;
+  const hiScale = (1 << hiZoom) * 256;
+  const lngSpan = bounds.maxLng - bounds.minLng;
+  const latSpan = bounds.maxLat - bounds.minLat;
+
+  for (let col = 0; col < width; col++) {
+    const lng = bounds.minLng + (col / (width - 1)) * lngSpan;
+    colLng[col] = lng;
+    colBaseGx[col] = ((lng + 180) / 360) * baseScale - 0.5;
+    if (colHiGx) colHiGx[col] = ((lng + 180) / 360) * hiScale - 0.5;
+  }
 
   for (let row = 0; row < height; row++) {
-    const vFrac = row / (height - 1);
-    const lat = bounds.maxLat - vFrac * (bounds.maxLat - bounds.minLat);
+    const lat = bounds.maxLat - (row / (height - 1)) * latSpan;
+    const baseGy = latToTileYFloat(lat, zoom) * 256 - 0.5;
+    const baseY0 = Math.floor(baseGy);
+    const baseFy = baseGy - baseY0;
 
+    const inHiLat = Boolean(hiGrid && hiBounds && lat >= hiBounds.minLat && lat <= hiBounds.maxLat);
+    let hiY0 = 0;
+    let hiFy = 0;
+    if (inHiLat) {
+      const hiGy = latToTileYFloat(lat, hiZoom) * 256 - 0.5;
+      hiY0 = Math.floor(hiGy);
+      hiFy = hiGy - hiY0;
+    }
+
+    const rowOff = row * width;
     for (let col = 0; col < width; col++) {
-      const uFrac = col / (width - 1);
-      const lng = bounds.minLng + uFrac * (bounds.maxLng - bounds.minLng);
-
       let h: number | null = null;
-      if (
-        hiMap &&
-        hiBounds &&
-        lng >= hiBounds.minLng &&
-        lng <= hiBounds.maxLng &&
-        lat >= hiBounds.minLat &&
-        lat <= hiBounds.maxLat
-      ) {
-        h = sampleTilePyramidBilinear(hiMap, lng, lat, hiZoom);
+      if (inHiLat && hiGrid && hiBounds && colHiGx) {
+        const lng = colLng[col];
+        if (lng >= hiBounds.minLng && lng <= hiBounds.maxLng) {
+          h = sampleTileGridBilinear(hiGrid, colHiGx[col], hiY0, hiFy);
+        }
       }
       if (h === null) {
-        h = sampleTilePyramidBilinear(baseResult.tileMap, lng, lat, zoom) ?? 0;
+        h = sampleTileGridBilinear(baseGrid, colBaseGx[col], baseY0, baseFy) ?? 0;
       }
 
-      elevations[row * width + col] = h;
+      elevations[rowOff + col] = h;
       if (h < minElevationM) minElevationM = h;
       if (h > maxElevationM) maxElevationM = h;
     }
@@ -458,7 +721,7 @@ export async function loadDemGrid(
     height,
     bounds,
     elevations,
-    zoom: highResOverlay ? highResOverlay.zoom : zoom,
+    zoom: effectiveZoom,
     source,
     minElevationM,
     maxElevationM,
