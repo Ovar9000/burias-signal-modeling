@@ -38,6 +38,7 @@ This document serves as both an **engineering audit** to detect silent shader/ma
 | **COST-231 Hata (Mid-Band Rural)** | $L = 46.3 + 33.9\log_{10} f - 13.82\log_{10} h_b - a(h_m) + (44.9 - 6.55\log_{10} h_b)\log_{10} d - 8$ | `src/rf/propagation.ts :: calcCost231HataLossDb`<br>`src/rf/shaders/rfCompute.wgsl :: main` | $d$ (`km`), $f$ (`MHz`), $h_b, h_m$ (`m`) → `dB` |
 | **RSRP per resource element** | $\text{RSRP} = P_{tx} - L_{feeder} + G_{ant} - 10\log_{10}(12\,N_{RB}) - L_{path}$; e.g. 20 MHz LTE: $N_{RB}=100$, offset $30.79\text{ dB}$. MIMO gain is not added (it raises throughput, not RSRP). | `src/rf/propagation.ts :: calcRsrpPerReOffsetDb`<br>`src/rf/gpuSolver.ts :: referenceSignalEirpDbm` | `dBm`, `MHz` → `dBm` per RE |
 | **Terrain-aware empirical loss (default)** | $L = \max(\text{FSPL},\ L_{\text{Hata/COST-231, open area}})$ with $h_b$ = tower top AMSL − receiver ground AMSL (clamped 10–200 m), plus Deygout terrain diffraction below | `src/rf/propagation.ts :: calcTerrainEmpiricalLossDb`<br>`rfCompute.wgsl` / `rfFallback.glsl.ts` model 3 | $d$ (`km`), $f$ (`MHz`), $h_b, h_m$ (`m`) → `dB` |
+| **Over-sea plane-earth loss** | $L = \max\!\left(\text{FSPL},\ 40\log_{10} d - 20\log_{10} h_t - 20\log_{10} h_r\right)$, heights above sea level; used instead of the land open-area model when the receiver is over water | `src/rf/propagation.ts :: calcPlaneEarthSeaLossDb`<br>`rfCompute.wgsl` / `rfFallback.glsl.ts` model 3 | $d, h_t, h_r$ (`m`) → `dB` |
 | **ITU-R P.526 Knife-Edge Diffraction (Deygout, 3 edges)** | $v = h\sqrt{\frac{2(d_1+d_2)}{\lambda d_1 d_2}}$, $J(v) = 6.9 + 20\log_{10}\!\left(\sqrt{(v-0.1)^2+1} + v - 0.1\right)$ for $v > -0.78$ | `src/rf/propagation.ts :: calcKnifeEdgeLossDb`<br>`src/rf/propagation.ts :: calcTerrainDiffractionDb`<br>`src/rf/shaders/rfCompute.wgsl :: calcKnifeEdgeLoss` | $h, d_1, d_2$ (`m`), $f$ (`MHz`) → `dB` |
 | **ITU-R P.530 / P.838 Tropical Rain Fade** | $\gamma_R = k_R R^{\alpha_R}$, $A_{\text{rain}} = \gamma_R \cdot d_{\text{km}} \cdot \frac{1}{1 + d_{\text{km}} / d_0(R)}$ | `src/rf/propagation.ts :: calcRainFadeDb`<br>`src/rf/gpuSolver.ts :: getRainGammaAndD0` | $d$ (`km`), $f$ (`MHz`), $R$ (`mm/hr`) → `dB` |
 | **3D Sector Antenna Gain Roll-Off** | $A_H = \min\!\left(12(\Delta\phi/\phi_{3\text{dB}})^2, 25\right)$, $A_V = \min\!\left(12((\Delta\theta-\theta_{\text{tilt}})/\theta_{3\text{dB}})^2, 20\right)$ | `src/rf/propagation.ts :: calcSectorAntennaGainDb`<br>`src/rf/shaders/rfCompute.wgsl :: main` | Angles (`deg`), Peak Gain (`dBi`) → `dBi` |
@@ -85,9 +86,37 @@ Effect at the Poblacion baseline site (same assumed tower: 28 m AGL, 1800 MHz, 4
 
 The new numbers agree with what residents report. The baseline tower's exact position, height, band and power are still **assumed** and should be replaced with the operator's real values. The validation figures in section 4 were produced by the old model and must be re-derived.
 
+### 3.2 Model revision 2026-12-18 (b): signal over the sea
+
+A second field report: on the RoRo ferry, phones kept low-data service out to about **16 to 19 km** from San Pascual and then dropped. The model only reached 6 to 7 km over water. Two causes:
+
+1. **The existing towers were modelled far weaker than any real macro site** (10 W, 13 dBi, 2.5 dB feeder). They now use standard values: 40 W (46 dBm) for 20 MHz LTE 1800, 20 W (43 dBm) for the 850 MHz layer, 2 dB jumper loss. The real sites use three sector panels (about 17 dBi at 1800 MHz, 15.5 dBi at 850 MHz) whose directions are unknown, so each site is drawn as one all-round antenna at the direction-averaged gain (13.5 dBi and 12 dBi). The planning margin is 6 dB (see below).
+2. **Over water the land open-area (Hata) formula was used.** Hata is fitted to land measurements. Over open sea the ground reflection dominates and the two-ray plane-earth model applies; at 15 to 20 km it predicts about 4 dB less loss at 850 MHz and about 11 dB less at 1800 MHz. Coastal hills and Earth curvature are still handled by the diffraction term.
+
+3. **Planning margin lowered from 10 dB to 6 dB.** 10 dB meant the edge of the drawn area was good about 90% of the time, which read as too pessimistic. 6 dB (good about 75% of the time, location spread ~8 dB) is the usual basis for published coverage maps.
+
+Result for the existing Poblacion sites (Weak tier, RSRP ≥ −110 dBm, after the 6 dB margin):
+
+| Check | Before | After | Field report |
+|---|---|---|---|
+| Usable signal over open water (north and west) | 6 to 7 km | about 21 km | 16 to 19 km, then dropped |
+| Laurente | No signal | No signal (≈ −139 dBm) | No service |
+| San Rafael (centre) | No signal | No signal (≈ −124 dBm) | No service |
+| Cueva | No signal | No signal (≈ −157 dBm) | — |
+
+**Proposed towers use the same equipment.** Every proposed tower (the two starter sites and any tower added on the map) now defaults to the existing sites' setup, `STANDARD_SITE` in `src/data/presets.ts`: LTE 1800 MHz, 40 W, one all-round 13.5 dBi antenna, 6 dB margin, 30 m tower. Earlier defaults (700 MHz, 16 dBi three-sector panels, 45 to 50 m towers) made new sites look far stronger than anything operating on the island. Band, antennas and height can still be changed per tower.
+
+**Pinamasingan lagoon joined to the sea.** The lagoon near Pinamasingan (≈ 13.106° N, 123.033° E) is real, and it opens to the sea through a narrow channel on its north-east side, by Cueva. The elevation tiles record that channel as 1 to 3 m, so the lagoon looked like a closed inland lake. A short-lived fix that filled the "lake" in as land was wrong and has been removed. The channel is now cut back to sea level when elevation is loaded (`KNOWN_WATERWAYS` and `carveKnownWaterways` in `src/rf/demLoader.ts`). The route was traced from satellite imagery. The code then finds the lowest ground within 400 m of that trace and lowers a 180 m wide band along it to 0 m. The result was checked by laying the model's water mask over Esri World Imagery: the lagoon, the channel and the open sea line up with the photo.
+
+**Dramatic relief.** The map's terrain is drawn with a low evening sun (24° above the horizon, from the north-west), with long shadows cast behind ridges. Steep slopes get a bare-rock tint, and the height exaggeration is now 2×. Together these show how rugged the island is. This changes the drawing only, not the signal model. It can be turned off under Map settings → Dramatic relief.
+
+The map now draws signal over the sea (usable levels only; no grey "no signal" wash on water), fading out at the edge of the analysis area. The solver range was raised from 28 km to 40 km so a hard range cut-off no longer shows.
+
 ## 4. External Cross-Validation Protocol
 
 To independently audit predictions before civil procurement, replicate **Site Alpha — San Pascual North Ridge** (`13.1165° N, 123.0055° E`, 45 m AGL lattice, 700 MHz LTE B28, 43 dBm TX, 1.5 dB feeder loss, 16 dBi 65° sector aimed 290° NW with 4° total downtilt) and the **35 km Balatan Ridge (`13.3169° N, 123.2404° E`, 45 m AGL) ↔ Site Alpha (42 m AGL) 6.0 GHz PtP link** in external RF tools:
+
+> **Note:** The site description and the expected values in this table are from the earlier 700 MHz, 45 m starter configuration. Since the revision in section 3.2, Site Alpha defaults to the standard 1800 MHz, 30 m setup. Read the current expected values from the app (point at each check point) before running an audit.
 
 | Validation Check Point | Burias RF Studio | Ubiquiti ISP Design Center | CloudRF / Radio Mobile | Acceptable Variance |
 |---|---|---|---|---|
