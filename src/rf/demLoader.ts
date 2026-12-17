@@ -195,6 +195,204 @@ async function loadTileRange(
   return { tileMap, localCount, remoteCount };
 }
 
+/**
+ * Known waterways the elevation tiles miss. Narrow tidal channels under mangrove are recorded a few
+ * metres above sea level, which cuts real lagoons off from the sea. `path` is the channel's route
+ * (lng, lat), traced from satellite imagery from inside the lagoon out to open water.
+ */
+export const KNOWN_WATERWAYS: ReadonlyArray<{
+  name: string;
+  path: ReadonlyArray<readonly [number, number]>;
+  /** How far (m) the true channel may sit from the traced route (tracing error). */
+  corridorM: number;
+  /** Width (m) of water carved along the channel. */
+  widthM: number;
+}> = [
+  {
+    // Pinamasingan lagoon (San Pascual) opens to the sea through a channel on its north-east side.
+    name: 'Pinamasingan lagoon channel',
+    path: [
+      [123.0339, 13.1057],
+      [123.039, 13.1103],
+      [123.0411, 13.1133],
+      [123.0422, 13.116],
+      [123.0436, 13.119],
+      [123.0451, 13.1209],
+      [123.0469, 13.1225],
+      [123.049, 13.1236],
+      [123.0516, 13.1244],
+    ],
+    corridorM: 400,
+    widthM: 180,
+  },
+];
+
+const M_PER_DEG_LAT = 111_320;
+
+/**
+ * Carve each known waterway into the grid: find the lowest-lying route through the corridor around
+ * the traced path (Dijkstra, cost rising steeply with ground height), then lower a band `widthM`
+ * wide along that route to sea level. Returns the number of cells lowered.
+ */
+export function carveKnownWaterways(
+  elevations: Float32Array,
+  width: number,
+  height: number,
+  bounds: DemBounds,
+  waterways = KNOWN_WATERWAYS
+): number {
+  const lngSpan = bounds.maxLng - bounds.minLng;
+  const latSpan = bounds.maxLat - bounds.minLat;
+  let lowered = 0;
+
+  for (const ww of waterways) {
+    const midLat = ww.path.reduce((acc, p) => acc + p[1], 0) / ww.path.length;
+    const mPerDegLng = M_PER_DEG_LAT * Math.cos((midLat * Math.PI) / 180);
+    const cellW = (lngSpan / (width - 1)) * mPerDegLng;
+    const cellH = (latSpan / (height - 1)) * M_PER_DEG_LAT;
+    const toXY = (lng: number, lat: number): [number, number] => [
+      ((lng - bounds.minLng) / lngSpan) * (width - 1),
+      ((bounds.maxLat - lat) / latSpan) * (height - 1),
+    ];
+    const pts = ww.path.map(([lng, lat]) => toXY(lng, lat));
+    if (pts.some(([x, y]) => x < 0 || y < 0 || x > width - 1 || y > height - 1)) continue;
+
+    // Distance (m) from a cell to the traced route
+    const distToPath = (x: number, y: number): number => {
+      let best = Infinity;
+      for (let k = 0; k < pts.length - 1; k++) {
+        const ax = pts[k][0] * cellW;
+        const ay = pts[k][1] * cellH;
+        const bx = pts[k + 1][0] * cellW;
+        const by = pts[k + 1][1] * cellH;
+        const px = x * cellW;
+        const py = y * cellH;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+        best = Math.min(best, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+      }
+      return best;
+    };
+
+    // Corridor bounding box
+    const pad = ww.corridorM / Math.min(cellW, cellH) + 2;
+    const x0 = Math.max(0, Math.floor(Math.min(...pts.map((p) => p[0])) - pad));
+    const x1 = Math.min(width - 1, Math.ceil(Math.max(...pts.map((p) => p[0])) + pad));
+    const y0 = Math.max(0, Math.floor(Math.min(...pts.map((p) => p[1])) - pad));
+    const y1 = Math.min(height - 1, Math.ceil(Math.max(...pts.map((p) => p[1])) + pad));
+    const bw = x1 - x0 + 1;
+    const bh = y1 - y0 + 1;
+    const inCorridor = new Uint8Array(bw * bh);
+    const pathDist = new Float32Array(bw * bh);
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        const d = distToPath(x + x0, y + y0);
+        pathDist[y * bw + x] = d;
+        inCorridor[y * bw + x] = d <= ww.corridorM ? 1 : 0;
+      }
+    }
+
+    // Dijkstra over the corridor (8-neighbour), cost = step length x (1 + 4 per metre above sea)
+    const [sx, sy] = pts[0];
+    const [ex, ey] = pts[pts.length - 1];
+    const start = Math.round(sy - y0) * bw + Math.round(sx - x0);
+    const goal = Math.round(ey - y0) * bw + Math.round(ex - x0);
+    const cost = new Float64Array(bw * bh).fill(Infinity);
+    const prev = new Int32Array(bw * bh).fill(-1);
+    const done = new Uint8Array(bw * bh);
+    // Binary heap of [cost, index]
+    const heapC: number[] = [];
+    const heapI: number[] = [];
+    const push = (c: number, i: number) => {
+      let k = heapC.length;
+      heapC.push(c);
+      heapI.push(i);
+      while (k > 0) {
+        const p = (k - 1) >> 1;
+        if (heapC[p] <= heapC[k]) break;
+        [heapC[p], heapC[k]] = [heapC[k], heapC[p]];
+        [heapI[p], heapI[k]] = [heapI[k], heapI[p]];
+        k = p;
+      }
+    };
+    const pop = (): number => {
+      const top = heapI[0];
+      const lastC = heapC.pop()!;
+      const lastI = heapI.pop()!;
+      if (heapC.length > 0) {
+        heapC[0] = lastC;
+        heapI[0] = lastI;
+        let k = 0;
+        for (;;) {
+          const l = 2 * k + 1;
+          const r = l + 1;
+          let m = k;
+          if (l < heapC.length && heapC[l] < heapC[m]) m = l;
+          if (r < heapC.length && heapC[r] < heapC[m]) m = r;
+          if (m === k) break;
+          [heapC[m], heapC[k]] = [heapC[k], heapC[m]];
+          [heapI[m], heapI[k]] = [heapI[k], heapI[m]];
+          k = m;
+        }
+      }
+      return top;
+    };
+    cost[start] = 0;
+    push(0, start);
+    while (heapC.length > 0) {
+      const i = pop();
+      if (done[i]) continue;
+      done[i] = 1;
+      if (i === goal) break;
+      const cx = i % bw;
+      const cy = (i / bw) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+          const j = ny * bw + nx;
+          if (!inCorridor[j] || done[j]) continue;
+          const h = Math.max(0, elevations[(ny + y0) * width + (nx + x0)]);
+          const step = Math.hypot(dx * cellW, dy * cellH) * (1 + 4 * h);
+          if (cost[i] + step < cost[j]) {
+            cost[j] = cost[i] + step;
+            prev[j] = i;
+            push(cost[j], j);
+          }
+        }
+      }
+    }
+    if (prev[goal] < 0 && goal !== start) continue;
+
+    // Lower a band around the found route to sea level
+    const halfW = ww.widthM / 2;
+    const rx = Math.ceil(halfW / cellW);
+    const ry = Math.ceil(halfW / cellH);
+    for (let i = goal; i >= 0; i = prev[i]) {
+      const cx = i % bw;
+      const cy = (i / bw) | 0;
+      for (let dy = -ry; dy <= ry; dy++) {
+        for (let dx = -rx; dx <= rx; dx++) {
+          if (Math.hypot(dx * cellW, dy * cellH) > halfW) continue;
+          const gx = cx + dx + x0;
+          const gy = cy + dy + y0;
+          if (gx < 0 || gy < 0 || gx >= width || gy >= height) continue;
+          const g = gy * width + gx;
+          if (elevations[g] > 0) {
+            elevations[g] = 0;
+            lowered++;
+          }
+        }
+      }
+      if (i === start) break;
+    }
+  }
+  return lowered;
+}
+
 export async function loadDemGrid(
   bounds: DemBounds = BURIAS_REGIONAL_DEM_BOUNDS,
   width = 1536,
@@ -246,6 +444,8 @@ export async function loadDemGrid(
       if (h > maxElevationM) maxElevationM = h;
     }
   }
+
+  carveKnownWaterways(elevations, width, height, bounds);
 
   if (!Number.isFinite(minElevationM)) minElevationM = 0;
   if (!Number.isFinite(maxElevationM)) maxElevationM = 0;

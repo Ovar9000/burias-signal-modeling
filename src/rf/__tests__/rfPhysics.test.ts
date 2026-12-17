@@ -1,3 +1,4 @@
+import { carveKnownWaterways } from '../demLoader';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_K_FACTOR, R_EARTH_M } from '../constants';
 import {
@@ -301,5 +302,29 @@ describe('Coverage realism (RSRP definition, terrain-aware loss)', () => {
     });
     const diff = calcTerrainDiffractionDb(profile, 58, 21.5, 6000, 1800, DEFAULT_K_FACTOR);
     expect(diff.lossDb).toBeGreaterThan(20);
+  });
+});
+
+describe('Elevation cleanup', () => {
+  it('carves a known channel along the lowest ground, joining a lagoon to the sea', () => {
+    // 40 x 20 grid over a 0.04 x 0.02 degree box: lagoon on the left, sea on the right,
+    // a 3 m ridge between them with a low (1 m) gap on row 14 that the channel should use.
+    const w = 40;
+    const h = 20;
+    const bounds = { minLng: 0, maxLng: 0.039, minLat: 0, maxLat: 0.019 };
+    const e = new Float32Array(w * h).fill(20);
+    for (let y = 2; y < 18; y++) {
+      for (let x = 2; x < 12; x++) e[y * w + x] = 0; // lagoon
+      for (let x = 30; x < 40; x++) e[y * w + x] = 0; // sea
+      for (let x = 12; x < 30; x++) e[y * w + x] = 3; // low ridge
+    }
+    for (let x = 12; x < 30; x++) e[14 * w + x] = 1; // tidal gap
+    const lowered = carveKnownWaterways(e, w, h, bounds, [
+      { name: 'test', path: [[0.006, 0.01], [0.034, 0.01]], corridorM: 700, widthM: 1 },
+    ]);
+    expect(lowered).toBeGreaterThan(0);
+    // The gap row is now water all the way across; the ridge elsewhere is untouched.
+    for (let x = 12; x < 30; x++) expect(e[14 * w + x]).toBe(0);
+    expect(e[9 * w + 20]).toBe(3);
   });
 });
