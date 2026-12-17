@@ -1,0 +1,62 @@
+{
+  "source": "AWS Open Data Mapzen Terrarium (SRTM/Copernicus bare-earth composite)",
+  "encoding": "terrarium",
+  "formula": "(R * 256 + G + B / 256) - 32768",
+  "generatedAtUtc": "2026-12-17T16:38:27Z",
+  "tileCount": 231,
+  "totalBytes": 4444259,
+  "zones": [
+    {
+      "z": 10,
+      "xMin": 860,
+      "xMax": 863,
+      "yMin": 472,
+      "yMax": 475,
+      "bbox": [
+        122.55,
+        12.65,
+        123.5,
+        13.6
+      ]
+    },
+    {
+      "z": 11,
+      "xMin": 1721,
+      "xMax": 1725,
+      "yMin": 946,
+      "yMax": 950,
+      "bbox": [
+        122.64,
+        12.78,
+        123.34,
+        13.54
+      ]
+    },
+    {
+      "z": 12,
+      "xMin": 3443,
+      "xMax": 3451,
+      "yMin": 1892,
+      "yMax": 1901,
+      "bbox": [
+        122.64,
+        12.78,
+        123.34,
+        13.54
+      ]
+    },
+    {
+      "z": 13,
+      "xMin": 6892,
+      "xMax": 6901,
+      "yMin": 3792,
+      "yMax": 3801,
+      "bbox": [
+        122.88,
+        12.82,
+        123.3,
+        13.22
+      ]
+    }
+  ]
+}
