@@ -1,0 +1,908 @@
+import { ITU_P838_COEFFS, RSRP_TIERS } from './constants';
+import { getBandPreset } from '../data/presets';
+import { sampleDemElevation, type DemBounds, type DemGrid } from './demLoader';
+import {
+  calcFoliageClutterDb,
+  calcModelBaseLossDb,
+  calcRainFadeDb,
+  calcRsrpPerReOffsetDb,
+  diffractionSampleCount,
+  calcSectorAntennaGainDb,
+  calcTerrainDiffractionDb,
+  combinePowerDbm,
+  getRainRateFromCondition,
+  haversineDistanceM,
+  initialBearingDeg,
+} from './propagation';
+import rfComputeWgsl from './shaders/rfCompute.wgsl?raw';
+import { RF_FALLBACK_FRAG_GLSL, RF_FALLBACK_VERT_GLSL } from './shaders/rfFallback.glsl';
+import type {
+  BarangayCoverageScore,
+  BarangayInfo,
+  ProposedTower,
+  RFEnvironmentConfig,
+} from '../types/rf';
+
+export type SolverBackend = 'webgpu' | 'webgl2' | 'cpu';
+
+export interface CoverageResult {
+  backend: SolverBackend;
+  width: number;
+  height: number;
+  bounds: DemBounds;
+  rsrpGrid: Float32Array;
+  imageDataUrl: string;
+  computeMs: number;
+  sectorCount: number;
+  /** 1 = land, 0 = sea, same layout as rsrpGrid */
+  landMask: Uint8Array;
+}
+
+interface FlattenedSector {
+  lng: number;
+  lat: number;
+  txAmslM: number;
+  txAglM: number;
+  freqMHz: number;
+  eirpBaseDbm: number;
+  azimuthDeg: number;
+  hpbwDeg: number;
+  vpbwDeg: number;
+  totalTiltDeg: number;
+  gammaR: number;
+  rainD0: number;
+}
+
+function getRainGammaAndD0(freqMHz: number, rainRateMmHr: number): { gammaR: number; d0: number } {
+  if (rainRateMmHr <= 0.1) return { gammaR: 0, d0: 35 };
+  const fGHz = Math.max(0.5, freqMHz / 1000);
+  let lower = ITU_P838_COEFFS[0];
+  let upper = ITU_P838_COEFFS[ITU_P838_COEFFS.length - 1];
+  for (let i = 0; i < ITU_P838_COEFFS.length - 1; i++) {
+    if (fGHz >= ITU_P838_COEFFS[i].fGHz && fGHz <= ITU_P838_COEFFS[i + 1].fGHz) {
+      lower = ITU_P838_COEFFS[i];
+      upper = ITU_P838_COEFFS[i + 1];
+      break;
+    }
+  }
+  let k: number;
+  let alpha: number;
+  if (fGHz <= lower.fGHz) {
+    k = lower.k;
+    alpha = lower.alpha;
+  } else if (fGHz >= upper.fGHz) {
+    k = upper.k;
+    alpha = upper.alpha;
+  } else {
+    const t =
+      (Math.log(fGHz) - Math.log(lower.fGHz)) /
+      (Math.log(upper.fGHz) - Math.log(lower.fGHz));
+    k = Math.exp(Math.log(lower.k) * (1 - t) + Math.log(upper.k) * t);
+    alpha = lower.alpha * (1 - t) + upper.alpha * t;
+  }
+  const gammaR = k * Math.pow(rainRateMmHr, alpha);
+  const d0 = 35 * Math.exp(-0.015 * Math.min(rainRateMmHr, 100));
+  return { gammaR, d0 };
+}
+
+function modelIdToInt(model: RFEnvironmentConfig['model']): number {
+  switch (model) {
+    case 'fspl':
+      return 0;
+    case 'hata-rural':
+      return 1;
+    case 'cost231-hata':
+      return 2;
+    case 'terrain-empirical':
+      return 3;
+  }
+}
+
+/**
+ * Conservative Reference-Signal EIRP per resource element (dBm) for one sector, before the antenna pattern.
+ * RSRP is measured per resource element, so channel power is divided across all subcarriers.
+ * Subtracts tower.fadeMarginDb (shadow-fading + handset body/building planning margin) so predictions
+ * reflect realistic reliable rural service rather than optimistic ideal-outdoor medians.
+ * MIMO does not raise RSRP (it adds throughput, not coverage), so it is not included.
+ */
+export function referenceSignalEirpDbm(tower: ProposedTower, sectorGainDbi: number): number {
+  const band = getBandPreset(tower.bandId);
+  const isNr = tower.bandId.startsWith('nr-');
+  const reOffset = calcRsrpPerReOffsetDb(band.typicalBandwidthMHz, isNr);
+  const planningMarginDb = Math.max(0, tower.fadeMarginDb ?? 10);
+  return tower.txPowerDbm - tower.feederLossDb + sectorGainDbi - reOffset - planningMarginDb;
+}
+
+function foliageToInt(foliage: RFEnvironmentConfig['foliagePreset']): number {
+  switch (foliage) {
+    case 'open-shore':
+      return 0;
+    case 'mixed-island':
+      return 1;
+    case 'dense-coconut':
+      return 2;
+  }
+}
+
+function flattenSectors(
+  towers: ProposedTower[],
+  dem: DemGrid,
+  env: RFEnvironmentConfig
+): FlattenedSector[] {
+  const rainRate = getRainRateFromCondition(env.rainCondition, env.customRainRateMmHr);
+  const out: FlattenedSector[] = [];
+
+  for (const t of towers) {
+    if (!t.enabled) continue;
+    const groundM = sampleDemElevation(dem, t.lng, t.lat);
+    const txAmslM = groundM + t.heightAglM;
+    const { gammaR, d0 } = getRainGammaAndD0(t.frequencyMHz, rainRate);
+    for (const s of t.sectors) {
+      if (!s.enabled) continue;
+      out.push({
+        lng: t.lng,
+        lat: t.lat,
+        txAmslM,
+        txAglM: t.heightAglM,
+        freqMHz: t.frequencyMHz,
+        eirpBaseDbm: referenceSignalEirpDbm(t, s.gainDbi),
+        azimuthDeg: s.azimuthDeg,
+        hpbwDeg: s.horizontalBeamwidthDeg,
+        vpbwDeg: s.verticalBeamwidthDeg,
+        totalTiltDeg: s.mechanicalTiltDeg + s.electricalTiltDeg,
+        gammaR,
+        rainD0: d0,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Plain-language signal levels, shared by the map overlay, legend, labels and scorecard.
+ * Muted "traffic light" palette so it reads instantly for non-technical viewers.
+ */
+export const SIGNAL_LEVEL_COLORS = {
+  strong: [46, 196, 118], // emerald green - good for video calls
+  usable: [236, 194, 58], // warm amber-yellow - calls, texts, browsing
+  outdoor: [235, 122, 48], // signal orange - weak, works outdoors only
+  dead: [198, 58, 66], // crimson red - no signal
+} as const;
+
+/** Overlay alpha per level (0-255). Land stays legible while letting high-res 3D relief shine through. */
+const LAND_ALPHA = { strong: 158, usable: 165, outdoor: 160, dead: 112 } as const;
+const SEA_ALPHA_SCALE = 0.14;
+
+/**
+ * Build a land/sea mask for a coverage grid (1 = land) by sampling the DEM.
+ * Row 0 is the northern edge (maxLat), matching the RSRP raster layout.
+ */
+export function buildLandMask(
+  dem: DemGrid,
+  bounds: DemBounds,
+  width: number,
+  height: number
+): Uint8Array {
+  const mask = new Uint8Array(width * height);
+  const { minLng, maxLng, minLat, maxLat } = bounds;
+  for (let row = 0; row < height; row++) {
+    const lat = maxLat - ((maxLat - minLat) * row) / Math.max(height - 1, 1);
+    for (let col = 0; col < width; col++) {
+      const lng = minLng + ((maxLng - minLng) * col) / Math.max(width - 1, 1);
+      mask[row * width + col] = sampleDemElevation(dem, lng, lat) > 1 ? 1 : 0;
+    }
+  }
+  return mask;
+}
+
+/**
+ * Map RSRP (dBm) to flat traffic-light colors:
+ *   > -85 dBm  : green  (Strong)
+ *   -85..-105  : yellow (OK)
+ *   -105..cut  : orange (Weak, outdoors only)
+ *   < cutoff   : red on land (No signal), transparent at sea
+ * When a land mask is given, sea pixels are faded so the island stays the focus.
+ */
+export function renderRsrpToDataUrl(
+  rsrpGrid: Float32Array,
+  width: number,
+  height: number,
+  outdoorCutoffDbm: number = RSRP_TIERS.outdoorMin,
+  landMask?: Uint8Array
+): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const img = ctx.createImageData(width, height);
+  const d = img.data;
+
+  for (let i = 0; i < width * height; i++) {
+    const rsrp = rsrpGrid[i];
+    const p = i * 4;
+    const isLand = landMask ? landMask[i] === 1 : true;
+
+    let level: keyof typeof SIGNAL_LEVEL_COLORS;
+    if (rsrp >= RSRP_TIERS.strongMin) level = 'strong';
+    else if (rsrp >= RSRP_TIERS.usableMin) level = 'usable';
+    else if (rsrp >= outdoorCutoffDbm) level = 'outdoor';
+    else level = 'dead';
+
+    // Only flag "no signal" on land; open sea with no signal is just left blank.
+    if (level === 'dead' && (!isLand || !landMask)) {
+      d[p + 3] = 0;
+      continue;
+    }
+
+    const [r, g, b] = SIGNAL_LEVEL_COLORS[level];
+    d[p] = r;
+    d[p + 1] = g;
+    d[p + 2] = b;
+    d[p + 3] = Math.round(LAND_ALPHA[level] * (isLand ? 1 : SEA_ALPHA_SCALE));
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Isolated Offscreen GPU RF Propagation Engine
+ * Automatically prefers WebGPU Compute Shader (WGSL), falls back cleanly to
+ * WebGL2 Fragment Shader (GLSL ES 3.00), and finally CPU if no GPU is available.
+ */
+export class GpuRfSolver {
+  private backend: SolverBackend | null = null;
+  private landMaskCache = new Map<string, { dem: DemGrid; mask: Uint8Array }>();
+
+  private getLandMask(dem: DemGrid, bounds: DemBounds, width: number, height: number): Uint8Array {
+    const key = `${width}x${height}:${bounds.minLng},${bounds.minLat},${bounds.maxLng},${bounds.maxLat}`;
+    const hit = this.landMaskCache.get(key);
+    if (hit && hit.dem === dem) return hit.mask;
+    const mask = buildLandMask(dem, bounds, width, height);
+    this.landMaskCache.set(key, { dem, mask });
+    return mask;
+  }
+  private initPromise: Promise<SolverBackend> | null = null;
+  // WebGPU state
+  private gpuDevice: GPUDevice | null = null;
+  private gpuPipeline: GPUComputePipeline | null = null;
+  private gpuDemBuffer: GPUBuffer | null = null;
+  private gpuDemRef: DemGrid | null = null;
+
+  // WebGL2 fallback state
+  private glCanvas: HTMLCanvasElement | null = null;
+  private gl: WebGL2RenderingContext | null = null;
+  private glProgram: WebGLProgram | null = null;
+  private glDemTex: WebGLTexture | null = null;
+  private glDemRef: DemGrid | null = null;
+  private glDemPackedMode = false;
+
+  private initWebGl2(): boolean {
+    if (this.gl && this.glProgram) return true;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const gl = canvas.getContext('webgl2', {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        preserveDrawingBuffer: true,
+      });
+      if (gl) {
+        const prog = this.compileGlProgram(gl, RF_FALLBACK_VERT_GLSL, RF_FALLBACK_FRAG_GLSL);
+        if (prog) {
+          this.glCanvas = canvas;
+          this.gl = gl;
+          this.glProgram = prog;
+          return true;
+        }
+      }
+    } catch {
+      // Ignore WebGL2 init error
+    }
+    return false;
+  }
+
+  async init(): Promise<SolverBackend> {
+    if (this.backend) return this.backend;
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = (async (): Promise<SolverBackend> => {
+      // 1. Try isolated WebGPU Compute Shader first
+      if (typeof navigator !== 'undefined' && 'gpu' in navigator && navigator.gpu) {
+        try {
+          const adapter = await navigator.gpu.requestAdapter();
+          if (adapter) {
+            const device = await adapter.requestDevice();
+            const shaderModule = device.createShaderModule({ code: rfComputeWgsl });
+            const pipeline = device.createComputePipeline({
+              layout: 'auto',
+              compute: { module: shaderModule, entryPoint: 'main' },
+            });
+            this.gpuDevice = device;
+            this.gpuPipeline = pipeline;
+            this.backend = 'webgpu';
+            return 'webgpu';
+          }
+        } catch {
+          // Fall through cleanly to WebGL2
+        }
+      }
+
+      // 2. Automatic WebGL2 Fragment Shader fallback
+      if (this.initWebGl2()) {
+        this.backend = 'webgl2';
+        return 'webgl2';
+      }
+
+      this.backend = 'cpu';
+      return 'cpu';
+    })();
+
+    return this.initPromise;
+  }
+
+  private compileGlProgram(
+    gl: WebGL2RenderingContext,
+    vertSrc: string,
+    fragSrc: string
+  ): WebGLProgram | null {
+    const compile = (type: number, src: string) => {
+      const s = gl.createShader(type);
+      if (!s) return null;
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        console.warn('RF WebGL2 shader compile error:', gl.getShaderInfoLog(s));
+        gl.deleteShader(s);
+        return null;
+      }
+      return s;
+    };
+    const vs = compile(gl.VERTEX_SHADER, vertSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+    if (!vs || !fs) return null;
+    const prog = gl.createProgram();
+    if (!prog) return null;
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.warn('RF WebGL2 link error:', gl.getProgramInfoLog(prog));
+      gl.deleteProgram(prog);
+      return null;
+    }
+    return prog;
+  }
+
+  private ensureWebGpuDem(dem: DemGrid): GPUBuffer {
+    if (this.gpuDemBuffer && this.gpuDemRef === dem) {
+      return this.gpuDemBuffer;
+    }
+    this.gpuDemBuffer?.destroy();
+    const device = this.gpuDevice!;
+    const buf = device.createBuffer({
+      size: dem.elevations.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(buf, 0, dem.elevations.buffer, dem.elevations.byteOffset, dem.elevations.byteLength);
+    this.gpuDemBuffer = buf;
+    this.gpuDemRef = dem;
+    return buf;
+  }
+
+  private ensureWebGlDem(dem: DemGrid): WebGLTexture {
+    const gl = this.gl!;
+    if (this.glDemTex && this.glDemRef === dem) {
+      return this.glDemTex;
+    }
+    if (this.glDemTex) gl.deleteTexture(this.glDemTex);
+
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const hasFloatLinear = gl.getExtension('OES_texture_float_linear');
+    if (hasFloatLinear) {
+      this.glDemPackedMode = false;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.R32F,
+        dem.width,
+        dem.height,
+        0,
+        gl.RED,
+        gl.FLOAT,
+        dem.elevations
+      );
+    } else {
+      // Universal RGBA8 packed 16-bit elevation (0..4096 m at 0.0625 m resolution)
+      this.glDemPackedMode = true;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      const packed = new Uint8Array(dem.width * dem.height * 4);
+      for (let i = 0; i < dem.elevations.length; i++) {
+        const h = Math.max(0, Math.min(4095.9, dem.elevations[i]));
+        const hi = Math.floor(h / 16);
+        const lo = Math.floor((h - hi * 16) * 16);
+        packed[i * 4] = hi;
+        packed[i * 4 + 1] = lo;
+        packed[i * 4 + 2] = 0;
+        packed[i * 4 + 3] = 255;
+      }
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        dem.width,
+        dem.height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        packed
+      );
+    }
+
+    this.glDemTex = tex;
+    this.glDemRef = dem;
+    return tex;
+  }
+
+  async solve(params: {
+    towers: ProposedTower[];
+    dem: DemGrid;
+    env: RFEnvironmentConfig;
+    bounds: DemBounds;
+    resolution: number;
+  }): Promise<CoverageResult> {
+    const t0 = performance.now();
+    const backend = await this.init();
+    const { towers, dem, env, bounds, resolution } = params;
+    const sectors = flattenSectors(towers, dem, env);
+    const width = resolution;
+    const height = resolution;
+    const landMask = this.getLandMask(dem, bounds, width, height);
+
+    if (sectors.length === 0) {
+      const empty = new Float32Array(width * height).fill(-160);
+      return {
+        backend,
+        width,
+        height,
+        bounds,
+        rsrpGrid: empty,
+        imageDataUrl: renderRsrpToDataUrl(empty, width, height, RSRP_TIERS.outdoorMin, landMask),
+        computeMs: performance.now() - t0,
+        sectorCount: 0,
+        landMask,
+      };
+    }
+
+    let rsrpGrid: Float32Array;
+    let activeBackend = backend;
+
+    if (backend === 'webgpu' && this.gpuDevice && this.gpuPipeline) {
+      try {
+        rsrpGrid = await this.runWebGpu(sectors, dem, env, bounds, width, height);
+      } catch {
+        // Properly initialize WebGL2 fallback and downgrade backend on runtime WebGPU error
+        if (this.initWebGl2()) {
+          this.backend = 'webgl2';
+          activeBackend = 'webgl2';
+          rsrpGrid = this.runWebGl2(sectors, dem, env, bounds, width, height);
+        } else {
+          this.backend = 'cpu';
+          activeBackend = 'cpu';
+          rsrpGrid = this.runCpu(towers, dem, env, bounds, width, height);
+        }
+      }
+    } else if (backend === 'webgl2' && this.gl && this.glProgram) {
+      rsrpGrid = this.runWebGl2(sectors, dem, env, bounds, width, height);
+    } else {
+      activeBackend = 'cpu';
+      rsrpGrid = this.runCpu(towers, dem, env, bounds, width, height);
+    }
+
+    // Respect tower RX sensitivity threshold (clamped to reasonable visualization range)
+    const activeEnabled = towers.filter((t) => t.enabled);
+    const cutoffDbm =
+      activeEnabled.length > 0
+        ? Math.min(...activeEnabled.map((t) => t.rxSensitivityDbm))
+        : RSRP_TIERS.outdoorMin;
+
+    const imageDataUrl = renderRsrpToDataUrl(rsrpGrid, width, height, cutoffDbm, landMask);
+    return {
+      backend: activeBackend,
+      width,
+      height,
+      bounds,
+      rsrpGrid,
+      imageDataUrl,
+      computeMs: performance.now() - t0,
+      sectorCount: sectors.length,
+      landMask,
+    };
+  }
+
+  private async runWebGpu(
+    sectors: FlattenedSector[],
+    dem: DemGrid,
+    env: RFEnvironmentConfig,
+    bounds: DemBounds,
+    width: number,
+    height: number
+  ): Promise<Float32Array> {
+    const device = this.gpuDevice!;
+    const demBuf = this.ensureWebGpuDem(dem);
+
+    // Pack GridParams uniform buffer (24 * 4 = 96 bytes)
+    const uBufData = new ArrayBuffer(96);
+    const u32 = new Uint32Array(uBufData);
+    const f32 = new Float32Array(uBufData);
+    u32[0] = width;
+    u32[1] = height;
+    u32[2] = dem.width;
+    u32[3] = dem.height;
+    f32[4] = bounds.minLng;
+    f32[5] = bounds.maxLng;
+    f32[6] = bounds.minLat;
+    f32[7] = bounds.maxLat;
+    f32[8] = dem.bounds.minLng;
+    f32[9] = dem.bounds.maxLng;
+    f32[10] = dem.bounds.minLat;
+    f32[11] = dem.bounds.maxLat;
+    u32[12] = modelIdToInt(env.model);
+    u32[13] = env.diffractionEnabled ? 1 : 0;
+    u32[14] = env.combineMode === 'sum-mw' ? 1 : 0;
+    u32[15] = env.overWaterBonus ? 1 : 0;
+    u32[16] = foliageToInt(env.foliagePreset);
+    u32[17] = sectors.length;
+    f32[18] = env.rxHeightAglM;
+    f32[19] = env.earthKFactor;
+    f32[20] = env.coverageRadiusKm * 1000;
+
+    const uniformBuffer = device.createBuffer({
+      size: 96,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(uniformBuffer, 0, uBufData);
+
+    // Pack SectorGpu storage buffer (12 floats = 48 bytes per sector)
+    const secData = new Float32Array(Math.max(sectors.length, 1) * 12);
+    sectors.forEach((s, i) => {
+      const o = i * 12;
+      secData[o] = s.lng;
+      secData[o + 1] = s.lat;
+      secData[o + 2] = s.txAmslM;
+      secData[o + 3] = s.txAglM;
+      secData[o + 4] = s.freqMHz;
+      secData[o + 5] = s.eirpBaseDbm;
+      secData[o + 6] = s.azimuthDeg;
+      secData[o + 7] = s.hpbwDeg;
+      secData[o + 8] = s.vpbwDeg;
+      secData[o + 9] = s.totalTiltDeg;
+      secData[o + 10] = s.gammaR;
+      secData[o + 11] = s.rainD0;
+    });
+
+    const secBuffer = device.createBuffer({
+      size: secData.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(secBuffer, 0, secData);
+
+    const outByteSize = width * height * 4;
+    const outBuffer = device.createBuffer({
+      size: outByteSize,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const readbackBuffer = device.createBuffer({
+      size: outByteSize,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+
+    const bindGroup = device.createBindGroup({
+      layout: this.gpuPipeline!.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: { buffer: demBuf } },
+        { binding: 2, resource: { buffer: secBuffer } },
+        { binding: 3, resource: { buffer: outBuffer } },
+      ],
+    });
+
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(this.gpuPipeline!);
+    pass.setBindGroup(0, bindGroup);
+    pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
+    pass.end();
+    encoder.copyBufferToBuffer(outBuffer, 0, readbackBuffer, 0, outByteSize);
+    device.queue.submit([encoder.finish()]);
+
+    await readbackBuffer.mapAsync(GPUMapMode.READ);
+    const result = new Float32Array(readbackBuffer.getMappedRange().slice(0));
+    readbackBuffer.unmap();
+
+    uniformBuffer.destroy();
+    secBuffer.destroy();
+    outBuffer.destroy();
+    readbackBuffer.destroy();
+
+    return result;
+  }
+
+  private runWebGl2(
+    sectors: FlattenedSector[],
+    dem: DemGrid,
+    env: RFEnvironmentConfig,
+    bounds: DemBounds,
+    width: number,
+    height: number
+  ): Float32Array {
+    const gl = this.gl!;
+    const canvas = this.glCanvas!;
+    const prog = this.glProgram!;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+
+    const demTex = this.ensureWebGlDem(dem);
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(prog);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, demTex);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uDemTex'), 0);
+    gl.uniform1f(
+      gl.getUniformLocation(prog, 'uDemMaxScale'),
+      this.glDemPackedMode ? 4096.0 : 1.0
+    );
+
+    gl.uniform4f(
+      gl.getUniformLocation(prog, 'uOutBounds'),
+      bounds.minLng,
+      bounds.maxLng,
+      bounds.minLat,
+      bounds.maxLat
+    );
+    gl.uniform4f(
+      gl.getUniformLocation(prog, 'uDemBounds'),
+      dem.bounds.minLng,
+      dem.bounds.maxLng,
+      dem.bounds.minLat,
+      dem.bounds.maxLat
+    );
+    gl.uniform1i(gl.getUniformLocation(prog, 'uModelId'), modelIdToInt(env.model));
+    gl.uniform1i(gl.getUniformLocation(prog, 'uDiffEnabled'), env.diffractionEnabled ? 1 : 0);
+    gl.uniform1i(
+      gl.getUniformLocation(prog, 'uCombineMode'),
+      env.combineMode === 'sum-mw' ? 1 : 0
+    );
+    gl.uniform1i(gl.getUniformLocation(prog, 'uOverWaterBonus'), env.overWaterBonus ? 1 : 0);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uFoliageLevel'), foliageToInt(env.foliagePreset));
+    const count = Math.min(sectors.length, 32);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uSectorCount'), count);
+    gl.uniform1f(gl.getUniformLocation(prog, 'uRxHeightAglM'), env.rxHeightAglM);
+    gl.uniform1f(gl.getUniformLocation(prog, 'uKFactor'), env.earthKFactor);
+    gl.uniform1f(gl.getUniformLocation(prog, 'uMaxRadiusM'), env.coverageRadiusKm * 1000);
+    gl.uniform2f(gl.getUniformLocation(prog, 'uOutSize'), width, height);
+
+    const arrA = new Float32Array(32 * 4);
+    const arrB = new Float32Array(32 * 4);
+    const arrC = new Float32Array(32 * 4);
+    for (let i = 0; i < count; i++) {
+      const s = sectors[i];
+      arrA[i * 4] = s.lng;
+      arrA[i * 4 + 1] = s.lat;
+      arrA[i * 4 + 2] = s.txAmslM;
+      arrA[i * 4 + 3] = s.txAglM;
+
+      arrB[i * 4] = s.freqMHz;
+      arrB[i * 4 + 1] = s.eirpBaseDbm;
+      arrB[i * 4 + 2] = s.azimuthDeg;
+      arrB[i * 4 + 3] = s.hpbwDeg;
+
+      arrC[i * 4] = s.vpbwDeg;
+      arrC[i * 4 + 1] = s.totalTiltDeg;
+      arrC[i * 4 + 2] = s.gammaR;
+      arrC[i * 4 + 3] = s.rainD0;
+    }
+
+    gl.uniform4fv(gl.getUniformLocation(prog, 'uSecA'), arrA);
+    gl.uniform4fv(gl.getUniformLocation(prog, 'uSecB'), arrB);
+    gl.uniform4fv(gl.getUniformLocation(prog, 'uSecC'), arrC);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    const pixels = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+
+    // Flip vertically so row 0 = maxLat (north), matching WebGPU and Canvas2D top-down orientation
+    const rsrpGrid = new Float32Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const srcRow = height - 1 - y;
+      for (let x = 0; x < width; x++) {
+        const p = (srcRow * width + x) * 4;
+        const raw16 = pixels[p] * 256 + pixels[p + 1];
+        const norm = raw16 / 65535;
+        rsrpGrid[y * width + x] = norm * 130 - 160;
+      }
+    }
+    return rsrpGrid;
+  }
+
+  private runCpu(
+    towers: ProposedTower[],
+    dem: DemGrid,
+    env: RFEnvironmentConfig,
+    bounds: DemBounds,
+    width: number,
+    height: number
+  ): Float32Array {
+    const rsrpGrid = new Float32Array(width * height).fill(-160);
+    const rainRate = getRainRateFromCondition(env.rainCondition, env.customRainRateMmHr);
+    const maxRadiusM = env.coverageRadiusKm * 1000;
+
+    for (let row = 0; row < height; row++) {
+      const lat = bounds.maxLat - (row / Math.max(height - 1, 1)) * (bounds.maxLat - bounds.minLat);
+      for (let col = 0; col < width; col++) {
+        const lng = bounds.minLng + (col / Math.max(width - 1, 1)) * (bounds.maxLng - bounds.minLng);
+        const rxGround = sampleDemElevation(dem, lng, lat);
+        const rxAmsl = rxGround + env.rxHeightAglM;
+        const isWater = rxGround <= 0.6;
+        const signals: number[] = [];
+
+        for (const t of towers) {
+          if (!t.enabled) continue;
+          const distM = Math.max(haversineDistanceM(t.lng, t.lat, lng, lat), 25);
+          if (distM > maxRadiusM) continue;
+          const txGround = sampleDemElevation(dem, t.lng, t.lat);
+          const txAmsl = txGround + t.heightAglM;
+          const baseLoss = calcModelBaseLossDb(
+            env.model,
+            distM,
+            t.frequencyMHz,
+            t.heightAglM,
+            env.rxHeightAglM,
+            txAmsl - rxGround
+          );
+          let diffLoss = 0;
+          if (env.diffractionEnabled && distM > 120) {
+            const steps = diffractionSampleCount(distM);
+            const prof: number[] = [];
+            for (let k = 0; k <= steps; k++) {
+              const f = k / steps;
+              prof.push(
+                sampleDemElevation(dem, t.lng + (lng - t.lng) * f, t.lat + (lat - t.lat) * f)
+              );
+            }
+            diffLoss = calcTerrainDiffractionDb(
+              prof,
+              txAmsl,
+              rxAmsl,
+              distM,
+              t.frequencyMHz,
+              env.earthKFactor
+            ).lossDb;
+          }
+          const rainLoss = calcRainFadeDb(distM / 1000, t.frequencyMHz, rainRate);
+          const clutter = calcFoliageClutterDb(
+            env.foliagePreset,
+            t.frequencyMHz,
+            isWater,
+            env.overWaterBonus
+          );
+          const bearing = initialBearingDeg(t.lng, t.lat, lng, lat);
+          const depression = (Math.atan2(txAmsl - rxAmsl, Math.max(distM, 25)) * 180) / Math.PI;
+
+          for (const sec of t.sectors) {
+            if (!sec.enabled) continue;
+            const gain = calcSectorAntennaGainDb(sec, bearing, depression);
+            const rsrp =
+              referenceSignalEirpDbm(t, gain) - (baseLoss + diffLoss + rainLoss + clutter);
+            signals.push(rsrp);
+          }
+        }
+        rsrpGrid[row * width + col] = combinePowerDbm(signals, env.combineMode);
+      }
+    }
+    return rsrpGrid;
+  }
+}
+
+export const sharedGpuSolver = new GpuRfSolver();
+
+/** Sample RSRP (dBm) at an exact geographic coordinate from the latest GPU coverage result */
+export function sampleCoverageRsrp(
+  cov: CoverageResult | null,
+  lng: number,
+  lat: number
+): number {
+  if (!cov) return -160;
+  const { minLng, maxLng, minLat, maxLat } = cov.bounds;
+  const u = (lng - minLng) / (maxLng - minLng);
+  const v = (maxLat - lat) / (maxLat - minLat);
+  if (u < 0 || u > 1 || v < 0 || v > 1) return -160;
+  const col = Math.min(cov.width - 1, Math.max(0, Math.round(u * (cov.width - 1))));
+  const row = Math.min(cov.height - 1, Math.max(0, Math.round(v * (cov.height - 1))));
+  return cov.rsrpGrid[row * cov.width + col];
+}
+
+/**
+ * Compute per-barangay signal tier area percentages directly from the GPU RSRP raster
+ * by sampling a polar disk inside each barangay's radius.
+ */
+export function computeBarangayScores(
+  barangays: BarangayInfo[],
+  cov: CoverageResult | null
+): BarangayCoverageScore[] {
+  return barangays.map((b) => {
+    if (!cov) {
+      return {
+        barangay: b,
+        strongPct: 0,
+        usablePct: 0,
+        outdoorPct: 0,
+        deadPct: 100,
+        avgRsrpDbm: -160,
+        bestRsrpDbm: -160,
+      };
+    }
+
+    const dLatPerKm = 1 / 110.54;
+    const dLngPerKm = 1 / (111.32 * Math.cos((b.lat * Math.PI) / 180));
+    let strong = 0;
+    let usable = 0;
+    let outdoor = 0;
+    let dead = 0;
+    let sumRsrp = 0;
+    let bestRsrp = -160;
+    let count = 0;
+
+    // Sample center + 2 concentric rings (25 spatial points per barangay)
+    const samplePoint = (lng: number, lat: number) => {
+      const val = sampleCoverageRsrp(cov, lng, lat);
+      count++;
+      sumRsrp += Math.max(val, -140);
+      if (val > bestRsrp) bestRsrp = val;
+      if (val >= RSRP_TIERS.strongMin) strong++;
+      else if (val >= RSRP_TIERS.usableMin) usable++;
+      else if (val >= RSRP_TIERS.outdoorMin) outdoor++;
+      else dead++;
+    };
+
+    samplePoint(b.lng, b.lat);
+    for (const rFrac of [0.45, 0.85]) {
+      const ringCount = rFrac < 0.6 ? 8 : 16;
+      const rKm = b.radiusKm * rFrac;
+      for (let i = 0; i < ringCount; i++) {
+        const ang = (i / ringCount) * Math.PI * 2;
+        samplePoint(
+          b.lng + Math.cos(ang) * rKm * dLngPerKm,
+          b.lat + Math.sin(ang) * rKm * dLatPerKm
+        );
+      }
+    }
+
+    return {
+      barangay: b,
+      strongPct: Math.round((strong / count) * 100),
+      usablePct: Math.round((usable / count) * 100),
+      outdoorPct: Math.round((outdoor / count) * 100),
+      deadPct: Math.round((dead / count) * 100),
+      avgRsrpDbm: Math.round((sumRsrp / count) * 10) / 10,
+      bestRsrpDbm: Math.round(bestRsrp * 10) / 10,
+    };
+  });
+}
