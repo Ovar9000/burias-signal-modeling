@@ -1,0 +1,114 @@
+# RF Propagation Methodology & Verification Study
+## Burias Island 3D Cellular & Microwave Tower Simulator — San Pascual & Claveria, Masbate
+
+This document serves as both an **engineering audit** to detect silent shader/math bugs and a **technical appendix** for Local Government Unit (LGU) site-evaluation presentations. It is mirrored live inside the application under **Study & Verify**.
+
+---
+
+## 1. System Architecture & Data Provenance
+
+### 1.1 Digital Elevation Model (DEM)
+- **Primary Source:** AWS Open Data Mapzen Terrarium tiles (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`), composited from ~30 m bare-earth SRTM / Copernicus DEM datasets.
+- **Decoding Formula:**
+  $$h_{\text{AMSL}} = (R \times 256 + G + B / 256) - 32768\quad\text{[meters]}$$
+  Ocean bathymetry values ($h < 0$) are clamped to $0\text{ m}$ MSL for terrestrial/coastal RF propagation.
+- **Offline LGU Tile Pack:** Generated reproducibly via `python scripts/fetch_burias_dem_pack.py`, caching **131 real Terrarium PNG tiles** (`z = 10`, `z = 11` and `z = 12`, ~3.2 MB total) in `public/data/dem-pack/` covering all of Burias Island (San Pascual, Sombrero Island, Animasola Island, Claveria) and surrounding mainland donor ridges (Balatan, Pasacao, San Andres Quezon).
+- **Solver Grid:** The coverage solver resamples the `z = 12` tiles (~38 m source pixels) into a `1536 × 1536` grid over the regional bounds, roughly 50 m per cell. (Earlier builds used `z = 11` at `512 × 512`, about 150 m per cell, which smoothed away many of the ridges between Poblacion and the interior barangays.)
+- **Vertical Accuracy Caveat:** Bare-earth DEM elevations exclude coconut tree canopies (typically 10–22 m across interior Burias barangays like San Pedro, Mapanique, and Malaking Ilog) and concrete structures. Vegetation attenuation is therefore modeled explicitly via the **Coconut Canopy / Coastal Foliage Clutter** control.
+
+### 1.2 Existing Cell Tower Dataset (300 km Macro Radius, MCC `515`)
+- **Target Scope:** Philippine Mobile Country Code `515` within a **300 km geodesic radius** of San Pascual (`13.1267° N, 122.9821° E`), reaching Metro Manila (~270 km NW), Mindoro, Panay, Samar, and all of Bicol/Quezon/Masbate.
+- **Carrier MNC Mapping:** Globe (`02`, legacy `01`), Smart (`03`, legacy Sun `05`), and DITO (`66`).
+- **Reproducible Preprocessing Script:** `scripts/build_mcc515_towers.py` filters a raw OpenCelliD MCC `515` CSV/CSV.GZ dump (`--input path/to/515.csv.gz`) via Haversine distance $\le 300\text{ km}$ into `public/data/mcc515_300km.geojson`. When run without an OpenCelliD CSV, it exports **1,029** deterministic municipal-anchored baseline sites (`Globe: 451`, `Smart: 421`, `DITO: 157`, snapshot `2026-12-17`).
+- **Estimated vs. Verified Distinction:** Every crowdsourced/baseline record is explicitly badged **`Estimated`** in popups and filters. Users can drag-and-drop official NTC or telco **CSV, KML, or GeoJSON** files directly into the app (`src/map/towerImporter.ts`), which are highlighted in gold and badged **`Verified`**.
+
+### 1.3 Parallel GPU RF Compute Architecture
+- **Primary Engine:** Isolated offscreen **WebGPU Compute Shader** (`src/rf/shaders/rfCompute.wgsl`) raymarching the `1536 × 1536` DEM buffer with about one terrain sample every 50 m along each tower-to-pixel path (16 to 160 samples) without stalling MapLibre GL JS v6's 3D terrain rendering context.
+- **Automatic Fallback:** Offscreen **WebGL2 Fragment Shader** (`src/rf/shaders/rfFallback.glsl.ts`) executing identical equations on the same sample grid (checked in-browser: mean difference 0.01 dB from WebGPU, 0.02 dB from the CPU reference) and encoding RSRP to 16-bit normalized channels for older laptops, Linux machines, and Intel Macs.
+- **Interactive Responsiveness:** Coarse `128 × 128` GPU pass while dragging towers; full `300 × 300` refinement on release.
+
+---
+
+## 2. Formula-to-Code Traceability Matrix
+
+| Physical Model | Governing Equation | Exact Code Location | Input → Output Units |
+|---|---|---|---|
+| **Free-Space Path Loss (FSPL)** | $\text{FSPL} = 20\log_{10}\!\left(\frac{4\pi d f}{c}\right)$, $c = 299\,792\,458\text{ m/s}$ | `src/rf/propagation.ts :: calcFsplDb`<br>`src/rf/shaders/rfCompute.wgsl :: main`<br>`src/rf/shaders/rfFallback.glsl.ts :: main` | $d$ (`m`), $f$ (`MHz`) → `dB` |
+| **Okumura-Hata (Rural / Open)** | $L_{\text{open}} = L_{\text{urban}} - 4.78(\log_{10} f)^2 + 18.33\log_{10} f - 40.94$ | `src/rf/propagation.ts :: calcOkumuraHataLossDb`<br>`src/rf/shaders/rfCompute.wgsl :: main` | $d$ (`km`), $f$ (`MHz`), $h_b, h_m$ (`m`) → `dB` |
+| **COST-231 Hata (Mid-Band Rural)** | $L = 46.3 + 33.9\log_{10} f - 13.82\log_{10} h_b - a(h_m) + (44.9 - 6.55\log_{10} h_b)\log_{10} d - 8$ | `src/rf/propagation.ts :: calcCost231HataLossDb`<br>`src/rf/shaders/rfCompute.wgsl :: main` | $d$ (`km`), $f$ (`MHz`), $h_b, h_m$ (`m`) → `dB` |
+| **RSRP per resource element** | $\text{RSRP} = P_{tx} - L_{feeder} + G_{ant} - 10\log_{10}(12\,N_{RB}) - L_{path}$; e.g. 20 MHz LTE: $N_{RB}=100$, offset $30.79\text{ dB}$. MIMO gain is not added (it raises throughput, not RSRP). | `src/rf/propagation.ts :: calcRsrpPerReOffsetDb`<br>`src/rf/gpuSolver.ts :: referenceSignalEirpDbm` | `dBm`, `MHz` → `dBm` per RE |
+| **Terrain-aware empirical loss (default)** | $L = \max(\text{FSPL},\ L_{\text{Hata/COST-231, open area}})$ with $h_b$ = tower top AMSL − receiver ground AMSL (clamped 10–200 m), plus Deygout terrain diffraction below | `src/rf/propagation.ts :: calcTerrainEmpiricalLossDb`<br>`rfCompute.wgsl` / `rfFallback.glsl.ts` model 3 | $d$ (`km`), $f$ (`MHz`), $h_b, h_m$ (`m`) → `dB` |
+| **ITU-R P.526 Knife-Edge Diffraction (Deygout, 3 edges)** | $v = h\sqrt{\frac{2(d_1+d_2)}{\lambda d_1 d_2}}$, $J(v) = 6.9 + 20\log_{10}\!\left(\sqrt{(v-0.1)^2+1} + v - 0.1\right)$ for $v > -0.78$ | `src/rf/propagation.ts :: calcKnifeEdgeLossDb`<br>`src/rf/propagation.ts :: calcTerrainDiffractionDb`<br>`src/rf/shaders/rfCompute.wgsl :: calcKnifeEdgeLoss` | $h, d_1, d_2$ (`m`), $f$ (`MHz`) → `dB` |
+| **ITU-R P.530 / P.838 Tropical Rain Fade** | $\gamma_R = k_R R^{\alpha_R}$, $A_{\text{rain}} = \gamma_R \cdot d_{\text{km}} \cdot \frac{1}{1 + d_{\text{km}} / d_0(R)}$ | `src/rf/propagation.ts :: calcRainFadeDb`<br>`src/rf/gpuSolver.ts :: getRainGammaAndD0` | $d$ (`km`), $f$ (`MHz`), $R$ (`mm/hr`) → `dB` |
+| **3D Sector Antenna Gain Roll-Off** | $A_H = \min\!\left(12(\Delta\phi/\phi_{3\text{dB}})^2, 25\right)$, $A_V = \min\!\left(12((\Delta\theta-\theta_{\text{tilt}})/\theta_{3\text{dB}})^2, 20\right)$ | `src/rf/propagation.ts :: calcSectorAntennaGainDb`<br>`src/rf/shaders/rfCompute.wgsl :: main` | Angles (`deg`), Peak Gain (`dBi`) → `dBi` |
+| **Earth Curvature Bulge ($k$-factor)** | $h_{\text{bulge}} = \frac{d_1 d_2}{2 k R_e}$, $R_e = 6\,371\,000\text{ m}$, default $k = 4/3$ | `src/rf/propagation.ts :: calcEarthBulgeM`<br>`src/rf/backhaul.ts :: analyzeBackhaulLink` | $d_1, d_2, R_e$ (`m`), $k$ (dimless) → `m` |
+| **First Fresnel Zone ($F_1$ & $60\% F_1$)** | $r_1 = \sqrt{\frac{\lambda d_1 d_2}{d_1 + d_2}}$, $r_{0.6} = 0.6 r_1$ | `src/rf/propagation.ts :: calcFirstFresnelRadiusM`<br>`src/rf/backhaul.ts :: analyzeBackhaulLink` | $d_1, d_2, \lambda$ (`m`) → `m` |
+| **Multi-Sector / Tower Power Combination** | Serving: $\max_i(P_i)$; Composite: $10\log_{10}\!\left(\sum_i 10^{P_i/10}\right)$ | `src/rf/propagation.ts :: combinePowerDbm`<br>`src/rf/shaders/rfCompute.wgsl :: main` | `dBm` ↔ `mW` → `dBm` |
+
+---
+
+## 3. Automated Vitest RF Verification Suite ("Golden Benchmarks")
+
+Run `npm test` (Vitest suite: `src/rf/__tests__/rfPhysics.test.ts`). The exact same benchmarks also execute live inside the app's **Study & Verify** modal via `src/rf/verification.ts`:
+
+| Benchmark | Expected Target | Computed Output | Tolerance | Status |
+|---|---|---|---|---|
+| `FSPL(700 MHz, 1 km)` | `89.35 dB` | `89.35 dB` (`89.3497 dB`) | `± 0.05 dB` | **PASS** |
+| `FSPL(700 MHz, 10 km)` | `109.35 dB` (`+20.00 dB/dec`) | `109.35 dB` (`+20.00 dB`) | `± 0.05 dB` | **PASS** |
+| `FSPL(3500 MHz) - FSPL(700 MHz)` | `+13.98 dB` | `+13.98 dB` (`13.9794 dB`) | `± 0.05 dB` | **PASS** |
+| `35 km Burias Pass Earth Bulge (k=4/3, Re=6371 km)` | `18.03 m` | `18.03 m` (`18.026 m`) | `± 0.10 m` | **PASS** |
+| `35 km @ 5.8 GHz Midpoint F1 / 60% F1` | `21.27 m / 12.76 m` | `21.27 m / 12.76 m` | `± 0.10 m` | **PASS** |
+| `Knife-Edge Diffraction at Grazing (v = 0)` | `6.02 dB` | `6.03 dB` (ITU-R P.526 Eq. 31) | `± 0.10 dB` | **PASS** |
+| `Linear mW Power Sum (-80 dBm + -80 dBm)` | `-76.99 dBm` (never `-160 dBm`) | `-76.99 dBm` | `± 0.05 dB` | **PASS** |
+
+*Note on grazing incidence:* The exact Fresnel-Kirchhoff integral at $v = 0$ is $-20\log_{10}(0.5) = 6.0206\text{ dB}$; ITU-R P.526 Eq. (31) yields $6.0328\text{ dB}$ ($+0.012\text{ dB}$ offset, well within `± 0.10 dB`) while guaranteeing smooth continuity across all $v > -0.78$.
+
+---
+
+### 3.1 Model revision 2026-12-18: why the map changed
+
+Local knowledge reported that the existing Poblacion tower gives **no service** in Laurente, Makahoy or San Rafael, while the simulator showed those areas as covered. Four defects caused this:
+
+1. **RSRP was computed from total transmit power.** RSRP is the power of a single resource element, about 31 dB below total power on a 20 MHz LTE carrier. Every prediction was therefore roughly 28 to 35 dB too strong. MIMO gain was also being added to RSRP, which is wrong.
+2. **The model labelled "ITU-R P.1812" was plain free-space loss.** It is now an honest Hata/COST-231 open-area model, never below free space, using the tower's height above the receiver's ground.
+3. **Diffraction only looked at one hill** with 32 samples per path. It now uses Deygout (main ridge plus the worst obstacle on each side), with about one sample every 50 m.
+4. **Terrain was 150 m per cell.** It is now about 50 m per cell (see 1.1).
+
+Effect at the Poblacion baseline site (same assumed tower: 28 m AGL, 1800 MHz, 40 dBm, omni 13 dBi):
+
+| Point | Before fix | After fix |
+|---|---|---|
+| Poblacion | strong | −78 dBm (Strong) |
+| Laurente | −98 dBm (OK) | below −155 dBm (No signal) |
+| San Rafael | −81 dBm (Strong) | −136 dBm (No signal) |
+| Boca Chica | −89 dBm (OK) | −138 dBm (No signal) |
+
+The new numbers agree with what residents report. The baseline tower's exact position, height, band and power are still **assumed** and should be replaced with the operator's real values. The validation figures in section 4 were produced by the old model and must be re-derived.
+
+## 4. External Cross-Validation Protocol
+
+To independently audit predictions before civil procurement, replicate **Site Alpha — San Pascual North Ridge** (`13.1165° N, 123.0055° E`, 45 m AGL lattice, 700 MHz LTE B28, 43 dBm TX, 1.5 dB feeder loss, 16 dBi 65° sector aimed 290° NW with 4° total downtilt) and the **35 km Balatan Ridge (`13.3169° N, 123.2404° E`, 45 m AGL) ↔ Site Alpha (42 m AGL) 6.0 GHz PtP link** in external RF tools:
+
+| Validation Check Point | Burias RF Studio | Ubiquiti ISP Design Center | CloudRF / Radio Mobile | Acceptable Variance |
+|---|---|---|---|---|
+| **Bolod Poblacion** (`13.1271° N, 122.9791° E`) | `-74 to -82 dBm` (Strong) | *Record during LGU audit* | *Record during LGU audit* | `± 4 dB` |
+| **Sombrero Island** (`13.1435° N, 122.8455° E`, over-water) | `-93 to -101 dBm` (Usable) | *Record during LGU audit* | *Record during LGU audit* | `± 5 dB` |
+| **San Pedro Interior** (`13.0685° N, 123.0120° E`, shadowed) | `-106 to -118 dBm` (Diff.) | *Record during LGU audit* | *Record during LGU audit* | `± 6 dB` |
+| **Balatan ↔ San Pascual 6 GHz PtP (~35 km)** | FSPL `138.9 dB`, $F_1 = 20.9\text{ m}$ | *Record during LGU audit* | *Record during LGU audit* | `± 1.5 dB` / `± 1 m` |
+
+---
+
+## 5. Known Simplifications & Physical Field-Survey Checklist
+
+### 5.1 What a Browser RF Model Cannot Determine
+1. **Live Co-Channel & Adjacent-Channel RF Interference:** Unlicensed 5.8 GHz WISP links and stray mainland LTE cells crossing Burias Pass/Ragay Gulf can elevate the real noise floor.
+2. **Site Geotechnical & Typhoon Wind Load:** Coastal ridges above 140 m AMSL on Burias experience severe wind-speedup during Signal #3–#5 typhoons (NSCP Wind Zone 1, ≥ 240 kph design gust). Karst limestone foundations require physical soil testing.
+3. **Power Grid & Fuel Logistics:** MASELCO distribution lines experience frequent island outages; ridge towers require 3–5 day LiFePO4 battery autonomy + solar arrays or genset access roads.
+4. **Land Tenure, Right-of-Way & Permits:** Lot titles, Sangguniang Bayan resolutions, CAAP aviation height clearance, DENR ECC/CNC, and NTC spectrum/RSL authorizations.
+5. **Micro-Scale Building & Canopy Penetration:** Concrete hollow-block walls, galvanized iron roofing, and dense palm groves around individual barangay halls cause 8–20 dB local variation.
+
+### 5.2 Recommended Physical Site-Survey Checklist
+- [ ] **UAV / Drone Line-of-Sight Survey:** Fly a drone to planned dish elevation (e.g., 45 m AGL) at both Burias ridge and Balatan/Pasacao donor ridge; capture 360° horizon panoramas to verify zero palm-tree obstruction in the `60% F1` zone.
+- [ ] **Spectrum Analyzer Sweep:** Measure ambient RF noise floor in 700/850/1800 MHz and 5.8/6 GHz bands over 24 hours (including coastal evening ducting hours over Burias Pass).
+- [ ] **Drive / Boat Baseline Walk-Test:** Log GPS-tagged RSRP across Bolod, Laurente, Cueva, Dangcalan, San Pedro, Mapanique, Mabini, Malaking Ilog, and offshore Sombrero/Animasola boats.
+- [ ] **Civil, Power & Regulatory Package:** Borehole geotechnical report, structural wind-load calculation, MASELCO tapping point inspection, lot deed/usufruct agreement, CAAP clearance, and NTC permit filing.
