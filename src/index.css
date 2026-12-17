@@ -104,38 +104,41 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Precision Cartographic-Instrument Surfaces (Architectural Bevel & Corner Ticks) */
-.instrument-surface,
-.spatial-glass {
-  position: relative;
-  background: var(--glass-bg);
-  backdrop-filter: blur(14px) saturate(120%);
-  -webkit-backdrop-filter: blur(14px) saturate(120%);
-  border: 1px solid var(--glass-border);
-  border-radius: 3px;
-  box-shadow: var(--glass-shadow), var(--glass-highlight);
-  color: var(--ink-primary);
-}
+/* Panel surfaces live in the components layer so Tailwind position utilities
+   (fixed, absolute) on the same element still win over position: relative. */
+@layer components {
+  .instrument-surface,
+  .spatial-glass {
+    position: relative;
+    background: var(--glass-bg);
+    backdrop-filter: blur(14px) saturate(120%);
+    -webkit-backdrop-filter: blur(14px) saturate(120%);
+    border: 1px solid var(--glass-border);
+    border-radius: 3px;
+    box-shadow: var(--glass-shadow), var(--glass-highlight);
+    color: var(--ink-primary);
+  }
 
-.instrument-surface-strong,
-.spatial-glass-strong {
-  position: relative;
-  background: var(--glass-bg-strong);
-  backdrop-filter: blur(18px) saturate(125%);
-  -webkit-backdrop-filter: blur(18px) saturate(125%);
-  border: 1px solid var(--glass-border-strong);
-  border-radius: 3px;
-  box-shadow: var(--glass-shadow), var(--glass-highlight);
-  color: var(--ink-primary);
-}
+  .instrument-surface-strong,
+  .spatial-glass-strong {
+    position: relative;
+    background: var(--glass-bg-strong);
+    backdrop-filter: blur(18px) saturate(125%);
+    -webkit-backdrop-filter: blur(18px) saturate(125%);
+    border: 1px solid var(--glass-border-strong);
+    border-radius: 3px;
+    box-shadow: var(--glass-shadow), var(--glass-highlight);
+    color: var(--ink-primary);
+  }
 
-/* Subtle top-edge instrument hairline accent on major floating cards */
-.instrument-panel {
-  border-top: 2px solid var(--accent-brass);
-}
+  /* Subtle top-edge instrument hairline accent on major floating cards */
+  .instrument-panel {
+    border-top: 2px solid var(--accent-brass);
+  }
 
-.instrument-panel-cyan {
-  border-top: 2px solid var(--tower-accent);
+  .instrument-panel-cyan {
+    border-top: 2px solid var(--tower-accent);
+  }
 }
 
 .spatial-transition {
