@@ -325,6 +325,85 @@ export const DONOR_SITE_PRESETS: DonorSitePreset[] = [
   },
 ];
 
+export interface FeedSitePreset {
+  id: string;
+  name: string;
+  shortName: string;
+  lng: number;
+  lat: number;
+  notes: string;
+}
+
+/**
+ * Candidate mainland hills a dish could beam from. Each is the nearest real high ground to its
+ * town in the elevation data; ground height is always read from that data, never typed in here.
+ * That fiber reaches these hills is a planning assumption to confirm with the network operator.
+ */
+export const FEED_SOURCE_PRESETS: FeedSitePreset[] = [
+  {
+    id: 'source-balatan',
+    name: 'Balatan hill, Camarines Sur',
+    shortName: 'Balatan hill',
+    lng: 123.2489,
+    lat: 13.3244,
+    notes: 'Northeast across Burias Pass',
+  },
+  {
+    id: 'source-san-andres',
+    name: 'San Andres hill, Quezon',
+    shortName: 'San Andres hill',
+    lng: 122.6611,
+    lat: 13.3296,
+    notes: 'Northwest across Ragay Gulf',
+  },
+  {
+    id: 'source-pasacao',
+    name: 'Pasacao hill, Camarines Sur',
+    shortName: 'Pasacao hill',
+    lng: 123.0364,
+    lat: 13.5088,
+    notes: 'North across Ragay Gulf',
+  },
+];
+
+/** Towers already on air, so already connected somehow. A new tower can share their connection. */
+export const EXISTING_FEED_SITES: (FeedSitePreset & { heightAglM: number })[] = [
+  {
+    id: 'existing-poblacion',
+    name: 'Poblacion town tower',
+    shortName: 'Poblacion',
+    lng: 122.98409,
+    lat: 13.12852,
+    heightAglM: 30,
+    notes: 'Already on air',
+  },
+  {
+    id: 'existing-claveria',
+    name: 'Claveria town tower',
+    shortName: 'Claveria',
+    lng: 123.2457,
+    lat: 12.9029,
+    heightAglM: 32,
+    notes: 'Already on air',
+  },
+];
+
+/** Dish hardware assumed on every link. Power per band follows RF_BAND_PRESETS. */
+export const FEED_DISH = {
+  diameterM: 1.2,
+  cableLossDb: 1.5,
+  /** Dishes hang just below the phone antennas, so a dish can never sit higher than its tower. */
+  belowTopM: 3,
+  relayMastM: 20,
+} as const;
+
+export function feedTxPowerDbm(frequencyGHz: number): number {
+  const band = RF_BAND_PRESETS.find(
+    (b) => b.category === 'wisp-backhaul' && Math.abs(b.frequencyMHz - frequencyGHz * 1000) < 100
+  );
+  return band?.defaultTxPowerDbm ?? 28;
+}
+
 export interface CameraPreset {
   id: string;
   label: string;

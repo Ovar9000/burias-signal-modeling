@@ -9,7 +9,6 @@ export type PropagationModelId = 'fspl' | 'hata-rural' | 'cost231-hata' | 'terra
 export type RainConditionId = 'clear' | 'shower' | 'monsoon' | 'typhoon';
 export type FoliagePresetId = 'open-shore' | 'mixed-island' | 'dense-coconut';
 export type CombineMode = 'max-rsrp' | 'sum-mw';
-export type BackhaulMode = 'ptp-microwave' | 'multi-hop' | 'leo-fiber-compare';
 export type AppMode = 'engineer' | 'lgu';
 
 export interface RFBandPreset {
@@ -107,17 +106,55 @@ export interface BackhaulEndpoint {
   cableLossDb: number;
 }
 
-export interface BackhaulConfig {
-  mode: BackhaulMode;
-  donor: BackhaulEndpoint;
-  targetTowerId: string | null;
-  receiver: BackhaulEndpoint;
-  useRepeater: boolean;
-  repeater: BackhaulEndpoint;
+/** Who a point in the feed network is: a mainland hill, a tower already on air, a relay, or a new tower. */
+export type FeedNodeKind = 'source' | 'existing' | 'relay' | 'tower';
+
+export interface FeedNode extends BackhaulEndpoint {
+  kind: FeedNodeKind;
+  shortName: string;
+  notes: string;
+}
+
+/** Settings shared by every dish link. */
+export interface FeedSettings {
   frequencyGHz: number;
   bandwidthMHz: number;
   kFactor: number;
   rainCondition: RainConditionId;
+  sourceDishHeightAglM: number;
+  /** Chosen source per tower id. Towers not listed here pick their own best source. */
+  sourceByTower: Record<string, string>;
+}
+
+/** One dish-to-dish beam. */
+export interface FeedHop {
+  id: string;
+  from: FeedNode;
+  to: FeedNode;
+  analysis: BackhaulLinkAnalysis;
+  /** True for the likely mainland route of a tower already on air. Operators do not publish these. */
+  assumed: boolean;
+}
+
+/** The full path that brings the network to one tower, listed from the source outward. */
+export interface TowerFeed {
+  towerId: string;
+  hops: FeedHop[];
+  status: BackhaulLinkAnalysis['status'];
+  relay: FeedNode | null;
+  throughputMbps: [number, number];
+  availabilityPct: number;
+  /** Tower height (m) that would give a clear direct beam, when it does not have one now. */
+  directHeightM: number | null;
+  /** The chosen source itself depends on this tower, so another was used. */
+  overrideIgnored: boolean;
+}
+
+export interface FeedNetwork {
+  /** Every beam once, shared hops included. */
+  hops: FeedHop[];
+  nodes: FeedNode[];
+  feeds: Record<string, TowerFeed>;
 }
 
 export interface PathProfileSample {
@@ -198,4 +235,19 @@ export interface BenchmarkCheckResult {
   tolerance: string;
   passed: boolean;
   formulaRef: string;
+}
+
+export type BackhaulMode = 'ptp-microwave' | 'multi-hop' | 'leo-fiber-compare';
+
+export interface BackhaulConfig {
+  mode: BackhaulMode;
+  donor: BackhaulEndpoint;
+  targetTowerId: string | null;
+  receiver: BackhaulEndpoint;
+  useRepeater: boolean;
+  repeater: BackhaulEndpoint;
+  frequencyGHz: number;
+  bandwidthMHz: number;
+  kFactor: number;
+  rainCondition: RainConditionId;
 }
