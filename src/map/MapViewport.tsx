@@ -454,6 +454,8 @@ export function MapViewport() {
   const splitPercent = useSimStore((s) => s.splitPercent);
   const basemapStyle = useSimStore((s) => s.basemapStyle);
   const uiTheme = useSimStore((s) => s.uiTheme);
+  // A night chart stays dark, whichever theme the panels use
+  const mapTheme = basemapStyle === 'dark-topo' ? 'dark' : uiTheme;
   const cameraRequest = useSimStore((s) => s.cameraRequest);
   const placementMode = useSimStore((s) => s.placementMode);
   const appMode = useSimStore((s) => s.appMode);
@@ -615,15 +617,6 @@ export function MapViewport() {
             maxzoom: 16,
             attribution: 'Esri Dark Gray Canvas · AWS Mapzen Terrarium DEM · OpenCelliD MCC 515',
           },
-          'carto-light': {
-            type: 'raster',
-            tiles: [
-              'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-            ],
-            tileSize: 256,
-            maxzoom: 16,
-            attribution: 'Esri Light Gray Canvas · AWS Mapzen Terrarium DEM · OpenCelliD MCC 515',
-          },
           'esri-satellite': {
             type: 'raster',
             tiles: [
@@ -678,16 +671,6 @@ export function MapViewport() {
               'raster-brightness-max': 0.78,
               'raster-contrast': 0.22,
               'raster-saturation': -0.2,
-            },
-          },
-          {
-            id: 'light-topo-layer',
-            type: 'raster',
-            source: 'carto-light',
-            layout: { visibility: 'none' },
-            paint: {
-              'raster-brightness-max': 0.94,
-              'raster-contrast': 0.12,
             },
           },
           {
@@ -1172,7 +1155,7 @@ export function MapViewport() {
       exaggeration: rfEnv.terrainExaggeration,
     });
 
-    const isLight = uiTheme === 'light';
+    const isLight = mapTheme === 'light';
     const look = lookForBasemap(basemapStyle);
     const setVis = (id: string, on: boolean) => {
       if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
@@ -1183,9 +1166,7 @@ export function MapViewport() {
 
     // Base imagery. Terrain look: dimmed satellite gives real surroundings (mainland, open
     // sea) around the drawn island. Night chart: Esri gray canvas. Satellite: full imagery.
-    setPaint('ocean-bg', 'background-color', isLight && look === 'night' ? '#d5e2ea' : '#071018');
-    setVis('dark-topo-layer', look === 'night' && !isLight);
-    setVis('light-topo-layer', look === 'night' && isLight);
+    setVis('dark-topo-layer', look === 'night');
     setVis('satellite-layer', look !== 'night');
     if (look === 'satellite') {
       setPaint('satellite-layer', 'raster-brightness-max', 0.96);
@@ -1217,11 +1198,11 @@ export function MapViewport() {
           }
         : look === 'night'
         ? {
-            minor: isLight ? 'rgba(16, 32, 46, 0.22)' : 'rgba(226, 240, 250, 0.22)',
-            major: isLight ? 'rgba(146, 64, 14, 0.5)' : 'rgba(242, 206, 126, 0.6)',
-            peak: isLight ? '#78350f' : '#f5d990',
-            halo: isLight ? '#f8f5ed' : '#071018',
-            coast: isLight ? 'rgba(14, 116, 144, 0.7)' : 'rgba(130, 224, 248, 0.75)',
+            minor: 'rgba(226, 240, 250, 0.22)',
+            major: 'rgba(242, 206, 126, 0.6)',
+            peak: '#f5d990',
+            halo: '#071018',
+            coast: 'rgba(130, 224, 248, 0.75)',
           }
         : {
             minor: 'rgba(255, 255, 255, 0.16)',
@@ -1273,7 +1254,7 @@ export function MapViewport() {
     rfEnv.showContours,
     rfEnv.heatmapOpacity,
     basemapStyle,
-    uiTheme,
+    mapTheme,
   ]);
 
   // 4b. Attach pre-baked stitched contours (instant) or compute dynamically as fallback
@@ -1330,7 +1311,7 @@ export function MapViewport() {
           map.setLayoutProperty('burias-relief-layer', 'visibility', 'none');
         }
       } else {
-        gpu.renderBase(look, uiTheme, rfEnv.dramaticRelief);
+        gpu.renderBase(look, mapTheme, rfEnv.dramaticRelief);
         const baseBefore = map.getLayer('rf-coverage-layer')
           ? 'rf-coverage-layer'
           : map.getLayer('burias-microrelief-layer')
@@ -1338,7 +1319,7 @@ export function MapViewport() {
           : 'distance-rings-line';
         upsertCanvasLayer(map, 'burias-relief-src', 'burias-relief-layer', gpu.baseCanvas, baseBefore, 1);
       }
-      gpu.renderShading(look, uiTheme, rfEnv.dramaticRelief);
+      gpu.renderShading(look, mapTheme, rfEnv.dramaticRelief);
       upsertCanvasLayer(
         map,
         'burias-microrelief-src',
@@ -1387,8 +1368,8 @@ export function MapViewport() {
     };
 
     Promise.all([
-      renderTerrainBase(field, look, uiTheme, rfEnv.dramaticRelief),
-      renderTerrainShading(field, look, uiTheme, rfEnv.dramaticRelief),
+      renderTerrainBase(field, look, mapTheme, rfEnv.dramaticRelief),
+      renderTerrainShading(field, look, mapTheme, rfEnv.dramaticRelief),
     ]).then(([baseUrl, shadeUrl]) => {
       if (cancelled || !mapRef.current) {
         [baseUrl, shadeUrl].forEach((u) => u.startsWith('blob:') && URL.revokeObjectURL(u));
@@ -1411,7 +1392,7 @@ export function MapViewport() {
     return () => {
       cancelled = true;
     };
-  }, [mapLoaded, terrainFieldVersion, uiTheme, basemapStyle, rfEnv.dramaticRelief]);
+  }, [mapLoaded, terrainFieldVersion, mapTheme, basemapStyle, rfEnv.dramaticRelief]);
 
   // 5. Sync filtered 300 km Existing Towers + Imported Verified Towers + Distance Rings
   useEffect(() => {
