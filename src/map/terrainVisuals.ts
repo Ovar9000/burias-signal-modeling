@@ -389,6 +389,18 @@ function newCanvas(w: number, h: number) {
   return { canvas, ctx };
 }
 
+/** The detailed ground melts into the satellite picture at the rim instead of ending in a straight cut. */
+function fadeRim(out: Uint8ClampedArray, w: number, h: number): void {
+  const rim = Math.min(w, h) * 0.06;
+  for (let r = 0; r < h; r++) {
+    const dr = Math.min(r, h - 1 - r);
+    for (let c = 0; c < w; c++) {
+      const t = Math.min(dr, c, w - 1 - c) / rim;
+      if (t < 1) out[(r * w + c) * 4 + 3] *= t * t * (3 - 2 * t);
+    }
+  }
+}
+
 /** Ground and sea colors, unshaded. Returns '' for the satellite look (imagery is the ground). */
 export async function renderTerrainBase(
   field: TerrainField,
@@ -466,6 +478,7 @@ export async function renderTerrainBase(
     out[p + 3] = Math.round(a * 255);
   }
 
+  fadeRim(out, w, h);
   ctx.putImageData(img, 0, 0);
   return canvasToUrl(canvas);
 }
@@ -514,6 +527,7 @@ export async function renderTerrainShading(
     }
   }
 
+  fadeRim(out, w, h);
   ctx.putImageData(img, 0, 0);
   return canvasToUrl(canvas);
 }
@@ -585,7 +599,7 @@ export function renderSignalTint(
   }
 
   const alpha = TINT_ALPHA[look];
-  // Sea signal fades out over the outer band of the analysis area so its edge is not a hard line.
+  // The colors fade out over the outer band of the analysis area so its edge is not a hard line.
   const featherPx = Math.max(8, Math.round(Math.min(tw, th) * 0.07));
   for (let r = 0; r < th; r++) {
     for (let c = 0; c < tw; c++) {
@@ -615,11 +629,9 @@ export function renderSignalTint(
         out[p + 2] = cb;
         out[p + 3] = alpha[t];
       }
-      if (sea) {
-        const border = Math.min(r, c, th - 1 - r, tw - 1 - c) / featherPx;
-        const fade = border >= 1 ? 1 : border * border * (3 - 2 * border);
-        out[p + 3] = Math.round(out[p + 3] * 0.8 * fade);
-      }
+      const border = Math.min(r, c, th - 1 - r, tw - 1 - c) / featherPx;
+      const fade = border >= 1 ? 1 : border * border * (3 - 2 * border);
+      out[p + 3] = Math.round(out[p + 3] * (sea ? (edge ? 0.45 : 0.28) : 1) * fade);
     }
   }
 
@@ -630,6 +642,38 @@ export function renderSignalTint(
 // ---------------------------------------------------------------------------
 // Contours
 // ---------------------------------------------------------------------------
+
+/** Drop the stretches of line that run past the rim, where the detailed ground has faded out. */
+export function clipLinesToRim(fc: GeoJSON.FeatureCollection, b: DemBounds): GeoJSON.FeatureCollection {
+  const rim = Math.min(b.maxLng - b.minLng, b.maxLat - b.minLat) * 0.035;
+  const inside = ([lng, lat]: GeoJSON.Position) =>
+    lng > b.minLng + rim && lng < b.maxLng - rim && lat > b.minLat + rim && lat < b.maxLat - rim;
+  const clip = (line: GeoJSON.Position[]): GeoJSON.Position[][] => {
+    const parts: GeoJSON.Position[][] = [];
+    let part: GeoJSON.Position[] = [];
+    for (const pt of line) {
+      if (inside(pt)) part.push(pt);
+      else if (part.length) {
+        parts.push(part);
+        part = [];
+      }
+    }
+    if (part.length) parts.push(part);
+    return parts.filter((l) => l.length > 1);
+  };
+  return {
+    ...fc,
+    features: fc.features.flatMap((f): GeoJSON.Feature[] => {
+      const g = f.geometry;
+      if (g.type === 'Point') return inside(g.coordinates) ? [f] : [];
+      if (g.type !== 'LineString' && g.type !== 'MultiLineString') return [f];
+      const lines = g.type === 'LineString' ? [g.coordinates] : g.coordinates;
+      if (lines.every((l) => l.every(inside))) return [f];
+      const coordinates = lines.flatMap(clip);
+      return coordinates.length ? [{ ...f, geometry: { type: 'MultiLineString', coordinates } }] : [];
+    }),
+  };
+}
 
 /**
  * Extract contour lines (coastline + 25 m minor + 100 m major) and summit labels via

@@ -30,6 +30,7 @@ import { GpuTerrainRenderer } from './gpuTerrainRenderer';
 import {
   buildTerrainField,
   buildTopographicContours,
+  clipLinesToRim,
   renderSignalTint,
   renderTerrainBase,
   renderTerrainShading,
@@ -541,7 +542,7 @@ export function MapViewport() {
       .then((r) => (r.ok ? r.json() : null))
       .then((fc: GeoJSON.FeatureCollection | null) => {
         if (cancelled || !fc) return;
-        contoursDataRef.current = fc;
+        contoursDataRef.current = clipLinesToRim(fc, BURIAS_REGIONAL_DEM_BOUNDS);
         setContoursVersion((v) => v + 1);
       })
       .catch(() => {

@@ -308,6 +308,12 @@ vec4 rampSea(float d, int look, int isLight) {
   return vec4(10.0, 40.0, 62.0, 0.0);
 }
 
+// The detailed ground melts into the satellite picture at the rim instead of ending in a straight cut
+float rimFade(ivec2 p, ivec2 size) {
+  ivec2 d = min(p, size - 1 - p);
+  return smoothstep(0.0, 1.0, float(min(d.x, d.y)) / (float(min(size.x, size.y)) * 0.06));
+}
+
 void main() {
   // Flip Y so row 0 (North) draws at the top of the WebGL canvas
   ivec2 fc = ivec2(gl_FragCoord.xy);
@@ -343,7 +349,7 @@ void main() {
       return;
     }
     // Output premultiplied alpha for hardware-accelerated ctx2d.drawImage
-    fragColor = vec4((rgb / 255.0) * a, a);
+    fragColor = vec4((rgb / 255.0) * a, a) * rimFade(p, uSize);
     return;
   }
 
@@ -370,7 +376,7 @@ void main() {
       col = mix(col, vec3(214.0, 200.0, 156.0), t);
     }
   }
-  fragColor = vec4((col * dim) / 255.0, 1.0);
+  fragColor = vec4((col * dim) / 255.0, 1.0) * rimFade(p, uSize);
 }
 `;
 
@@ -383,6 +389,12 @@ uniform int uLook;     // 0=terrain, 1=night, 2=satellite
 uniform int uIsLight;  // 0=dark, 1=light
 uniform int uDramatic; // 0 or 1
 out vec4 fragColor;
+
+// The detailed ground melts into the satellite picture at the rim instead of ending in a straight cut
+float rimFade(ivec2 p, ivec2 size) {
+  ivec2 d = min(p, size - 1 - p);
+  return smoothstep(0.0, 1.0, float(min(d.x, d.y)) / (float(min(size.x, size.y)) * 0.06));
+}
 
 void main() {
   ivec2 fc = ivec2(gl_FragCoord.xy);
@@ -411,10 +423,10 @@ void main() {
 
   if (s < 1.0) {
     float a = clamp((1.0 - s) * 0.95 * strength, 0.0, maxShadow);
-    fragColor = vec4((shadowCol / 255.0) * a, a);
+    fragColor = vec4((shadowCol / 255.0) * a, a) * rimFade(p, uSize);
   } else {
     float a = clamp((s - 1.0) * 0.55 * strength, 0.0, maxLight);
-    fragColor = vec4((lightCol / 255.0) * a, a);
+    fragColor = vec4((lightCol / 255.0) * a, a) * rimFade(p, uSize);
   }
 }
 `;
@@ -515,12 +527,11 @@ void main() {
     a255 = 250.0;
   }
 
-  if (!isLand) {
-    float featherPx = max(8.0, round(float(min(uOutSize.x, uOutSize.y)) * 0.07));
-    float border = float(min(min(r, c), min(uOutSize.y - 1 - r, uOutSize.x - 1 - c))) / featherPx;
-    float fade = border >= 1.0 ? 1.0 : border * border * (3.0 - 2.0 * border);
-    a255 = round(a255 * 0.8 * fade);
-  }
+  float featherPx = max(8.0, round(float(min(uOutSize.x, uOutSize.y)) * 0.07));
+  float border = float(min(min(r, c), min(uOutSize.y - 1 - r, uOutSize.x - 1 - c))) / featherPx;
+  float fade = border >= 1.0 ? 1.0 : border * border * (3.0 - 2.0 * border);
+  // Nobody lives on the water: keep its signal a quiet veil so the island stays in front
+  a255 = round(a255 * (isLand ? 1.0 : (edge ? 0.45 : 0.28)) * fade);
 
   float a = clamp(a255 / 255.0, 0.0, 1.0);
   fragColor = vec4((col / 255.0) * a, a);
