@@ -7,8 +7,13 @@ import { createStandardSiteSectors, STANDARD_SITE } from '../src/data/presets';
 import { DEFAULT_K_FACTOR, RSRP_TIERS } from '../src/rf/constants';
 import { decodeBdemBuffer, type DemGrid } from '../src/rf/demLoader';
 import { combineCoverageResults, GpuRfSolver, sampleCoverageRsrp, type CoverageResult } from '../src/rf/gpuSolver';
-import { busyHourPeople, computePopulationServed, type TowerLayer } from '../src/rf/servedPopulation';
-import type { BarangayInfo, ProposedTower, RFEnvironmentConfig } from '../src/types/rf';
+import {
+  busyHourPeople,
+  computePopulationServed,
+  siteBusyHourCapacity,
+  type TowerLayer,
+} from '../src/rf/servedPopulation';
+import type { BarangayInfo, ProposedTower, RFEnvironmentConfig, TowerFeed } from '../src/types/rf';
 
 const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
 
@@ -104,6 +109,74 @@ describe('Giving people to towers', () => {
     // 20.5 Mbps shared at 50 kbps each is 410 phone users, or about 450 residents
     expect(busyHourPeople(1, 20)).toBeCloseTo(450.5, 0);
     expect(busyHourPeople(3, 20)).toBeCloseTo(3 * busyHourPeople(1, 20), 6);
+  });
+
+  it('scales radio capacity by SINR, penalizes lopsided directional sectors, and respects backhaul limits', () => {
+    const strongServed = computePopulationServed(
+      [layer('strong', false, [-75, -75, -75, -75])],
+      [cell(0, 0, 500)],
+      barangays,
+      'max-rsrp'
+    ).sites[0];
+    const edgeServed = computePopulationServed(
+      [layer('edge', false, [-99, -99, -99, -99])],
+      [cell(0, 0, 500)],
+      barangays,
+      'max-rsrp'
+    ).sites[0];
+    // Strong-signal homes use far less airtime per bit than cell-edge homes
+    expect(strongServed.indoorServes).toBe(500);
+    expect(edgeServed.indoorServes).toBe(0);
+    expect(strongServed.avgSinrDb).toBeGreaterThan(edgeServed.avgSinrDb + 10);
+    expect(strongServed.radioBusyHourPeople).toBeGreaterThan(edgeServed.radioBusyHourPeople * 1.5);
+
+    // 3-sector directional site: balanced population gives ~3x capacity, lopsided population hits 1-sector ceiling
+    const triTower: ProposedTower = {
+      ...tower('tri', 1.5, 0.5),
+      sectors: [0, 120, 240].map((az, i) => ({
+        id: `s-${i}`,
+        label: `S${i}`,
+        azimuthDeg: az,
+        horizontalBeamwidthDeg: 65,
+        verticalBeamwidthDeg: 10,
+        gainDbi: 17,
+        mechanicalTiltDeg: 1,
+        electricalTiltDeg: 2,
+        enabled: true,
+      })),
+    };
+    const triCov = { width: 4, height: 1, bounds, rsrpGrid: new Float32Array([-80, -80, -80, -80]) } as CoverageResult;
+    const triLayer: TowerLayer = { tower: triTower, siteId: 'tri', siteName: 'Tri', existing: false, coverage: triCov };
+    const balanced = computePopulationServed(
+      [triLayer],
+      [
+        { lng: 1.5, lat: 0.9, barangay: 0, people: 300 }, // North -> 0° sector
+        { lng: 2.0, lat: 0.2, barangay: 0, people: 300 }, // SE -> 120° sector
+        { lng: 1.0, lat: 0.2, barangay: 0, people: 300 }, // SW -> 240° sector
+      ],
+      barangays,
+      'max-rsrp'
+    ).sites[0];
+    const lopsided = computePopulationServed(
+      [triLayer],
+      [{ lng: 1.5, lat: 0.9, barangay: 0, people: 900 }], // All 900 in North 0° sector
+      barangays,
+      'max-rsrp'
+    ).sites[0];
+    expect(balanced.peakSectorShare).toBeLessThan(0.4);
+    expect(lopsided.peakSectorShare).toBeCloseTo(1.0, 2);
+    expect(balanced.radioBusyHourPeople).toBeGreaterThan(lopsided.radioBusyHourPeople * 2.5);
+
+    // Backhaul ceiling caps effective busy-hour people & flags blocked / degraded dish feeds
+    const blockedFeed = { status: 'blocked', throughputMbps: [0, 0] } as TowerFeed;
+    const slowFeed = { status: 'marginal', throughputMbps: [10, 20] } as TowerFeed;
+    expect(siteBusyHourCapacity(strongServed, tower('strong'), blockedFeed)).toMatchObject({
+      effectivePeople: 0,
+      bottleneck: 'no-backhaul',
+    });
+    const slowCap = siteBusyHourCapacity(strongServed, tower('strong'), slowFeed);
+    expect(slowCap.bottleneck).toBe('backhaul');
+    expect(slowCap.effectivePeople).toBeLessThan(strongServed.radioBusyHourPeople);
   });
 });
 

@@ -7,11 +7,14 @@ import {
   calcFoliageClutterDb,
   calcFsplDb,
   calcKnifeEdgeLossDb,
+  calcModelBaseLossDb,
   calcOkumuraHataLossDb,
   calcPlaneEarthSeaLossDb,
   calcRainFadeDb,
   calcRsrpPerReOffsetDb,
   calcSectorAntennaGainDb,
+  calcSlantCanopyClutterDb,
+  calcSmoothEarthSphericalDiffDb,
   calcTerrainDiffractionDb,
   calcTerrainEmpiricalLossDb,
   combinePowerDbm,
@@ -125,11 +128,35 @@ describe('Terrain Diffraction, Coverage Realism & Backhaul Clearance', () => {
     });
     expect(calcTerrainDiffractionDb(ridgeProf, 58, 21.5, 6000, 1800, DEFAULT_K_FACTOR).lossDb).toBeGreaterThan(20);
 
-    // 40 km flat ocean curvature secondary sub-chord check
+    // 40 km flat ocean curvature smooth-earth Delta-Bullington check
     const flatOcean = Array.from({ length: 41 }, () => 0);
     const oceanDiff = calcTerrainDiffractionDb(flatOcean, 0, 0, 40_000, 5800, DEFAULT_K_FACTOR);
     expect(oceanDiff.maxV).toBeCloseTo(1.465, 2);
     expect(oceanDiff.lossDb).toBeGreaterThan(calcKnifeEdgeLossDb(oceanDiff.maxV));
+    expect(oceanDiff.waterFraction).toBeCloseTo(1, 5);
+
+    // Smooth-earth spherical diffraction rises beyond horizon and is zero well inside LOS
+    expect(calcSmoothEarthSphericalDiffDb(500, 1800, 50, 1.5)).toBe(0);
+    expect(calcSmoothEarthSphericalDiffDb(35_000, 1800, 15, 1.5)).toBeGreaterThan(10);
+
+    // Terrain-empirical model base is exact FSPL (no Hata+diffraction double-counting, zero 1500 MHz jump)
+    expect(calcModelBaseLossDb('terrain-empirical', 5000, 1499, 30, 1.5)).toBeCloseTo(
+      calcFsplDb(5000, 1499),
+      6
+    );
+    expect(
+      calcModelBaseLossDb('terrain-empirical', 5000, 1501, 30, 1.5) -
+        calcModelBaseLossDb('terrain-empirical', 5000, 1499, 30, 1.5)
+    ).toBeLessThan(0.05);
+
+    // ITU-R P.833 slant-angle canopy clutter: steep look-down loses less than shallow grazing arrival,
+    // and water fraction blends over-water bonus smoothly with no coastline cliff
+    const grazing = calcSlantCanopyClutterDb('mixed-island', 1800, 1.5, false, 0, true, 0.03);
+    const steep = calcSlantCanopyClutterDb('mixed-island', 1800, 1.5, false, 0, true, 0.35);
+    expect(grazing).toBeGreaterThan(steep + 3);
+    const overSeaLand = calcSlantCanopyClutterDb('mixed-island', 1800, 1.5, false, 0.75, true, 0.05);
+    const pureLand = calcSlantCanopyClutterDb('mixed-island', 1800, 1.5, false, 0.0, true, 0.05);
+    expect(pureLand - overSeaLand).toBeCloseTo(1.125, 3);
   });
 
   it('evaluates 35 km Burias Pass microwave backhaul clearance and self-consistent height recommendations', () => {

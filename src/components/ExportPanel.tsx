@@ -98,16 +98,17 @@ export function ExportPanel() {
       '## 2. People Served by Each Tower',
       'Each person is counted once, at the tower with the strongest usable signal where they live (2020 census). Served means within usable signal, whether or not they own a phone.',
       '',
-      '| Tower | People served | No usable signal today | With strong signal | Within reach | Mainly in |',
-      '|---|---|---|---|---|---|',
+      '| Tower | People served | Steady indoors | No usable signal today | With strong signal | Busy-hour room | Mainly in |',
+      '|---|---|---|---|---|---|---|',
       ...(served?.sites.map(
         (s) =>
-          `| ${s.name}${s.existing ? ' (on air)' : ''} | ${formatPeople(s.serves)} | ${formatPeople(s.newlyServed)} | ${formatPeople(s.strong)} | ${formatPeople(s.reach)} | ${s.places.slice(0, 3).map((p) => `${p.name} (${formatPeople(p.people)})`).join(', ')} |`
+          `| ${s.name}${s.existing ? ' (on air)' : ''} | ${formatPeople(s.serves)} | ${formatPeople(s.indoorServes)} | ${formatPeople(s.newlyServed)} | ${formatPeople(s.strong)} | ${s.existing ? '—' : formatPeople(s.radioBusyHourPeople)} | ${s.places.slice(0, 3).map((p) => `${p.name} (${formatPeople(p.people)})`).join(', ')} |`
       ) ?? []),
       '',
       ...proposedTowers.flatMap((t) => {
         const site = served?.sites.find((s) => s.siteId === t.id);
-        const text = site && describeBusyHour(site, t);
+        const feed = feedNetwork?.feeds[t.id];
+        const text = site && describeBusyHour(site, t, feed);
         return text ? [`- **${shortTowerName(t.name)}:** ${text}`] : [];
       }),
       '',

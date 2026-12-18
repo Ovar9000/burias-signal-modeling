@@ -16,7 +16,7 @@ import {
 import { solveFeedNetwork, type LinkCache } from '../rf/feedNetwork';
 import { computePopulationServed } from '../rf/servedPopulation';
 import {
-  combineCoverageResults,
+  combineCoverageList,
   renderRsrpToDataUrl,
   sampleCoverageRsrp,
   sharedGpuSolver,
@@ -1448,7 +1448,7 @@ export function MapViewport() {
       .then((solved) => {
         if (seq !== solveSeqRef.current) return;
         const combine = (list: CoverageResult[]) =>
-          list.reduce((sum, c) => combineCoverageResults(sum, c, st.rfEnv.combineMode, true));
+          combineCoverageList(list, st.rfEnv.combineMode, true);
         const grids = solved.map((s) => s.coverage);
         const baseGrids = grids.slice(0, baselineTowers.length);
 

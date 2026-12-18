@@ -242,10 +242,22 @@ export interface SiteService {
   servesToday: number;
   /** Of `serves`, people with no usable signal today */
   newlyServed: number;
-  /** Of `serves`, people with strong signal */
+  /** Of `serves`, people with strong signal (> -82 dBm) */
   strong: number;
+  /** Of `serves`, people likely to keep usable indoor + uplink signal (>= -88 dBm outdoors, ~12 dB wall loss) */
+  indoorServes: number;
+  /** People where this site is strongest but only reaches weak outdoor-only signal (-100..-110 dBm) */
+  outdoorOnly: number;
   /** Everyone with usable signal from this site, even if another site is stronger */
   reach: number;
+  /** People-weighted average effective downlink SINR (dB) across served homes */
+  avgSinrDb: number;
+  /** SINR- & sector-load-aware radio busy-hour capacity (Mbps across active sectors) */
+  estimatedRadioMbps: number;
+  /** People the site's radio antennas can carry at the busiest hour given actual SINR & sector loading */
+  radioBusyHourPeople: number;
+  /** Highest share [0..1] of served people falling on a single sector (1.0 for omni) */
+  peakSectorShare: number;
   towers: { id: string; name: string; reach: number }[];
   /** Barangays served, most people first */
   places: { name: string; people: number }[];

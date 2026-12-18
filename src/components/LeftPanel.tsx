@@ -673,8 +673,9 @@ export function LeftPanel() {
 /** Who this tower serves, in a sentence or two */
 function ServiceSummary({ tower }: { tower: ProposedTower }) {
   const site = useSimStore((s) => s.populationServed?.sites.find((x) => x.siteId === tower.id));
+  const feed = useSimStore((s) => s.feedNetwork?.feeds[tower.id]);
   if (!site) return null;
-  const busyHour = describeBusyHour(site, tower);
+  const busyHour = describeBusyHour(site, tower, feed);
   return (
     <div className="rounded-[9px] bg-[var(--glass-surface)] px-3 py-2.5 space-y-1.5 text-[12px] leading-snug text-[var(--ink-secondary)]">
       <p>{describeService(site, shortTowerName(tower.name))}</p>

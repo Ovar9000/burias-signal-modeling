@@ -1,6 +1,5 @@
-import { getBandPreset } from '../data/presets';
-import { busyHourPeople } from '../rf/servedPopulation';
-import type { ProposedTower, SiteService } from '../types/rf';
+import { siteBusyHourCapacity } from '../rf/servedPopulation';
+import type { ProposedTower, SiteService, TowerFeed } from '../types/rf';
 
 /** Model figures, so shown to the nearest ten. */
 export function formatPeople(n: number): string {
@@ -22,19 +21,39 @@ export function describeNewlyServed(serves: number, newlyServed: number): string
 export function describeService(site: SiteService, towerName: string): string {
   if (site.serves === 0) return `${towerName} would not be the best signal for anyone's home.`;
   const mainly = listNames(site.places.slice(0, 3).map((p) => p.name));
+  const indoorNote =
+    site.indoorServes < site.serves
+      ? ` About ${formatPeople(site.indoorServes)} should keep steady signal indoors.`
+      : '';
   return `${towerName} would serve about ${formatPeople(site.serves)} people, mainly in ${mainly}. ${describeNewlyServed(
     site.serves,
     site.newlyServed
-  )}`;
+  )}${indoorNote}`;
 }
 
-/** Whether a new tower's antennas can carry the people it serves when everyone is online. */
-export function describeBusyHour(site: SiteService, tower: ProposedTower): string | null {
+/** Whether a new tower's antennas and feed link can carry the people it serves at the busiest hour. */
+export function describeBusyHour(
+  site: SiteService,
+  tower: ProposedTower,
+  feed?: TowerFeed | null
+): string | null {
   const antennas = tower.sectors.filter((s) => s.enabled).length;
   if (site.serves === 0 || antennas === 0) return null;
-  const room = busyHourPeople(antennas, getBandPreset(tower.bandId).typicalBandwidthMHz);
-  const roomText = (Math.round(room / 50) * 50).toLocaleString('en-US');
-  return site.serves <= room
-    ? `Its antennas have room for about ${roomText} people at the busiest hour, enough for everyone it serves.`
-    : `At the busiest hour its antennas have room for only about ${roomText} people, so data will be slow. More antennas would help.`;
+  const cap = siteBusyHourCapacity(site, tower, feed);
+  if (cap.bottleneck === 'no-backhaul') {
+    return 'Its dish connection is blocked, so it cannot carry traffic until given a clear path.';
+  }
+  const room = Math.max(50, Math.round(cap.effectivePeople / 50) * 50);
+  const roomText = room.toLocaleString('en-US');
+  if (cap.bottleneck === 'ok') {
+    return `At the signal levels here, it has busy-hour room for about ${roomText} people, enough for everyone it serves.`;
+  }
+  if (cap.bottleneck === 'backhaul') {
+    return `Its dish link caps busy-hour room at about ${roomText} people, so backhaul will bottleneck before the antennas.`;
+  }
+  if (cap.bottleneck === 'sector-imbalance') {
+    const pct = Math.round(site.peakSectorShare * 100);
+    return `About ${pct}% of its people fall on one sector, capping busy-hour room at ~${roomText} people. Re-aiming sectors would spread the load.`;
+  }
+  return `At the signal levels here, its antennas have busy-hour room for only about ${roomText} people, so evening data will be slow. More sectors or wider bandwidth would help.`;
 }

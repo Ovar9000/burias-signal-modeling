@@ -2,11 +2,11 @@
  * Automatic WebGL2 Fragment Shader Fallback (GLSL ES 3.00)
  * Exact mathematical parity with src/rf/shaders/rfCompute.wgsl and src/rf/propagation.ts.
  *
- * Optimizations (0.000 dB error):
- *  - Evaluates rain, clutter, and 3D sector pattern BEFORE terrain diffraction so any sector
- *    whose diffraction-free upper bound cannot beat `bestRsrp` (or contribute to `sumMw`) skips
- *    all 160-320 DEM ray samples completely.
- *  - Hoists DEM UV transforms, `textureSize`, `inv2kRe`, and `twoOverLambda` out of inner loops.
+ * Physics & Optimizations (0.000 dB error):
+ *  - Default uModelId=3: ITU-R P.1812-6 / P.526-15 single-pass Delta-Bullington diffraction
+ *    + ITU-R P.833-10 slant-path canopy clutter + path-water-fraction over-sea clarity.
+ *  - Evaluates exact upper bound BEFORE terrain raymarch to skip shadowed/weak sectors completely.
+ *  - Single-pass raymarch cuts DEM texture reads ~2x vs 2-pass Deygout.
  */
 
 export const RF_FALLBACK_VERT_GLSL = `#version 300 es
@@ -86,6 +86,92 @@ float calcKnifeEdgeLoss(float v) {
   return max(0.0, 6.9 + 20.0 * log10f(max(term, 1e-6)));
 }
 
+float fxSph(float xIn) {
+  float x = max(xIn, 1e-4);
+  if (x >= 1.6) return 11.0 + 10.0 * log10f(x) - 17.6 * x;
+  return -20.0 * log10f(x) - 5.6488 * pow(x, 1.425);
+}
+
+float gySph(float yIn) {
+  float b = max(yIn, 1e-4);
+  if (b > 2.0) return 17.6 * sqrt(b - 1.1) - 5.0 * log10f(b - 1.1) - 8.0;
+  return 20.0 * log10f(b + 0.1 * b * b * b);
+}
+
+float calcSphericalDiff(float distM, float freqMHz, float htEff, float hrEff, float ae, float lambdaM) {
+  float aeKm = ae * 0.001;
+  float dKm = max(distM, 1.0) * 0.001;
+  float ht = max(htEff, 1.0);
+  float hr = max(hrEff, 1.0);
+  float f = max(freqMHz, 1.0);
+
+  float f13 = pow(f, 0.33333334);
+  float f23 = f13 * f13;
+  float ae13 = pow(aeKm, -0.33333334);
+  float ae23 = ae13 * ae13;
+
+  float X = 2.188 * f13 * ae23 * dKm;
+  float Y1 = 9.575e-3 * f23 * ae13 * ht;
+  float Y2 = 9.575e-3 * f23 * ae13 * hr;
+
+  float dLos = sqrt(2.0 * ae * ht) + sqrt(2.0 * ae * hr);
+  if (distM >= dLos) {
+    return max(0.0, -(fxSph(X) + gySph(Y1) + gySph(Y2)));
+  }
+
+  float cVal = (ht - hr) / (ht + hr);
+  float mVal = (distM * distM) / (4.0 * ae * (ht + hr));
+  float bG = clamp(0.5 * (1.0 + cVal / (1.0 + mVal)), 0.01, 0.99);
+  float d1G = bG * distM;
+  float d2G = distM - d1G;
+  float hClear = ht + (hr - ht) * bG - (d1G * d2G) / (2.0 * ae);
+  float f1G = sqrt((lambdaM * d1G * d2G) / max(distM, 1.0));
+  if (hClear >= f1G) return 0.0;
+
+  float xLos = 2.188 * f13 * ae23 * (dLos * 0.001);
+  float lAtLos = max(0.0, -(fxSph(xLos) + gySph(Y1) + gySph(Y2)));
+  float frac = clamp(1.0 - hClear / max(f1G, 0.5), 0.0, 1.0);
+  return lAtLos * frac * 0.6;
+}
+
+float calcSlantCanopyClutter(
+  int foliageLevel,
+  float freqMHz,
+  float rxHeightAglM,
+  bool isOverWater,
+  float waterFraction,
+  int overWaterBonus,
+  float arrivalAngleRad
+) {
+  float wf = clamp(waterFraction, 0.0, 1.0);
+  float seaBonus = overWaterBonus == 1 ? -1.5 * wf : 0.0;
+  if (isOverWater) return seaBonus;
+
+  float canopyH = 18.0;
+  float gammaBase = 0.28;
+  float amBase = 24.0;
+  if (foliageLevel == 0) {
+    canopyH = 5.0;
+    gammaBase = 0.08;
+    amBase = 6.0;
+  } else if (foliageLevel == 1) {
+    canopyH = 12.0;
+    gammaBase = 0.16;
+    amBase = 15.0;
+  }
+
+  float hBelow = max(0.0, canopyH - rxHeightAglM);
+  if (hBelow <= 0.0) return seaBonus;
+
+  float fScale = pow(max(freqMHz, 400.0) / 700.0, 0.39);
+  float gamma = gammaBase * fScale;
+  float aM = amBase * fScale;
+  float sinA = max(sin(max(0.0, arrivalAngleRad)), 0.07);
+  float dCanopy = min(hBelow / sinA, 220.0);
+  float aCanopy = aM * (1.0 - exp(-(dCanopy * gamma) / max(aM, 0.1)));
+  return aCanopy + seaBonus;
+}
+
 float shortestAngleDelta(float a, float b) {
   float d = mod(a - b + 180.0, 360.0) - 180.0;
   return d < -180.0 ? d + 360.0 : d;
@@ -105,7 +191,9 @@ void main() {
   float rxGroundM = sampleDemUv(rxUv);
   float rxAmslM = rxGroundM + uRxHeightAglM;
   bool isOverWater = rxGroundM <= 0.6;
-  float inv2kRe = 1.0 / (2.0 * max(uKFactor, 0.25) * R_EARTH_M);
+  float ae = max(uKFactor, 0.25) * R_EARTH_M;
+  float inv2ae = 1.0 / (2.0 * ae);
+  float minClutter = uOverWaterBonus == 1 ? -1.5 : 0.0;
 
   float bestRsrp = -160.0;
   float sumMw = 0.0;
@@ -145,41 +233,12 @@ void main() {
       float aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
       float lCost = 46.3 + 33.9 * logF - 13.82 * log10f(hb) - aHm + (44.9 - 6.55 * log10f(hb)) * log10f(max(distKm, 0.1)) - 8.0;
       baseLoss = max(fsplDb, lCost);
-    } else if (uModelId == 3) {
-      if (isOverWater) {
-        float htSea = max(sA.z - rxGroundM, 1.0);
-        float hrSea = max(uRxHeightAglM, 1.0);
-        baseLoss = max(fsplDb, 40.0 * log10f(distM) - 20.0 * log10f(htSea) - 20.0 * log10f(hrSea));
-      } else {
-        float f = clamp(freqMHz, 150.0, 3800.0);
-        float logF = log10f(f);
-        float hb = clamp(sA.z - rxGroundM, 10.0, 200.0);
-        float hm = clamp(uRxHeightAglM, 1.0, 10.0);
-        float aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
-        float logHb = log10f(hb);
-        float distTerm = (44.9 - 6.55 * logHb) * log10f(max(distKm, 0.1));
-        float urban = f <= 1500.0
-          ? 69.55 + 26.16 * logF - 13.82 * logHb - aHm + distTerm
-          : 46.3 + 33.9 * logF - 13.82 * logHb - aHm + distTerm;
-        float openAreaLoss = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
-        baseLoss = max(fsplDb, openAreaLoss);
-      }
     }
 
     float rainLoss = 0.0;
     if (sC.z > 0.0) {
       float rFactor = 1.0 / (1.0 + distKm / max(sC.w, 4.0));
       rainLoss = sC.z * distKm * rFactor;
-    }
-
-    float clutterLoss = 0.0;
-    if (isOverWater) {
-      clutterLoss = uOverWaterBonus == 1 ? -1.5 : 0.0;
-    } else {
-      float freqScale = pow(max(freqMHz, 400.0) / 700.0, 0.38);
-      if (uFoliageLevel == 0) clutterLoss = 2.2 * freqScale;
-      else if (uFoliageLevel == 1) clutterLoss = 7.0 * freqScale;
-      else clutterLoss = 13.0 * freqScale;
     }
 
     float bearingDeg = atan(dEast, dNorth) * RAD_TO_DEG;
@@ -196,81 +255,109 @@ void main() {
     float vertAtten = min(12.0 * rV * rV, 20.0);
     float patternAtten = min(horizAtten + vertAtten, 28.0);
 
-    // Exact upper bound before terrain diffraction (diffLoss >= 0 always).
-    // Skip the entire raymarch if this sector cannot beat bestRsrp (max-rsrp) or exceed -155 dBm (sum-mw).
-    float rsrpNoDiff = sB.y - patternAtten - (baseLoss + rainLoss + clutterLoss);
-    if (uCombineMode == 0 && rsrpNoDiff <= bestRsrp) continue;
-    if (uCombineMode == 1 && rsrpNoDiff <= -155.0) continue;
+    // Exact upper bound before raymarch (0.000 dB error)
+    float rsrpUpper = sB.y - patternAtten - (baseLoss + rainLoss + minClutter);
+    if (uCombineMode == 0 && rsrpUpper <= bestRsrp) continue;
+    if (uCombineMode == 1 && rsrpUpper <= -155.0) continue;
 
-    // Deygout terrain diffraction (matches calcTerrainDiffractionDb), ~1 sample per 50 m
+    // Single-pass ITU-R P.1812-6 Delta-Bullington diffraction + path water fraction + arrival angle
     float diffLoss = 0.0;
+    float waterFrac = isOverWater ? 1.0 : 0.0;
+    float arrAngleRad = atan(max(0.0, (sA.z - rxAmslM) / distM));
+
     if (uDiffEnabled == 1 && distM > 120.0) {
       int steps = int(clamp(ceil(distM / 50.0), 16.0, 160.0));
+      float nF = float(steps + 1);
       float invSteps = 1.0 / float(steps);
       vec2 txUv = geoToDemUv(sA.x, sA.y, demSize, invDemSpan);
       vec2 duv = rxUv - txUv;
       float twoDistOverLambda = (2.0 * distM) / lambdaM;
       float dh = rxAmslM - sA.z;
+      float sTr = dh / distM;
+      float txGroundM = sA.z - sA.w;
 
-      float maxV = -10.0;
-      int domIdx = 0;
-      float domH = 0.0;
+      float sumH = txGroundM + rxGroundM;
+      float sumFh = -0.5 * txGroundM + 0.5 * rxGroundM;
+      int waterCount = (txGroundM <= 0.6 ? 1 : 0) + (isOverWater ? 1 : 0);
+
+      float sTim = -1e9;
+      float sRim = -1e9;
+      float vLosMax = -10.0;
+
       for (int st = 1; st < 160; st++) {
         if (st >= steps) break;
         float frac = float(st) * invSteps;
         float hTerrain = sampleDemUv(txUv + duv * frac);
+        sumH += hTerrain;
+        sumFh += (frac - 0.5) * hTerrain;
+        if (hTerrain <= 0.6) waterCount += 1;
+
         float d1 = frac * distM;
         float d2 = distM - d1;
-        float bulge = (d1 * d2) * inv2kRe;
+        float hEff = hTerrain + (d1 * d2) * inv2ae;
+        sTim = max(sTim, (hEff - sA.z) / d1);
+        sRim = max(sRim, (hEff - rxAmslM) / d2);
         float losH = sA.z + dh * frac;
-        float obs = (hTerrain + bulge) - losH;
-        float vParam = obs * sqrt(twoDistOverLambda / (d1 * d2));
-        if (vParam > maxV) {
-          maxV = vParam;
-          domIdx = st;
-          domH = hTerrain;
-        }
+        vLosMax = max(vLosMax, (hEff - losH) * sqrt(twoDistOverLambda / (d1 * d2)));
       }
-      if (maxV > -0.78) {
-        diffLoss = calcKnifeEdgeLoss(maxV);
-        if (maxV > 0.0) {
-          float domFrac = float(domIdx) * invSteps;
-          float spanL = domFrac * distM;
-          float spanR = distM - spanL;
-          float twoSpanLOverLambda = (2.0 * spanL) / lambdaM;
-          float twoSpanROverLambda = (2.0 * spanR) / lambdaM;
-          float dhL = domH - sA.z;
-          float dhR = rxAmslM - domH;
-          float maxL = -10.0;
-          float maxR = -10.0;
-          for (int st = 1; st < 160; st++) {
-            if (st >= steps) break;
-            if (st == domIdx) continue;
-            float frac = float(st) * invSteps;
-            float hTerrain = sampleDemUv(txUv + duv * frac);
-            if (st < domIdx) {
-              float d1 = frac * distM;
-              float d2 = spanL - d1;
-              float bulge = (d1 * d2) * inv2kRe;
-              float losH = sA.z + dhL * (d1 / spanL);
-              float vParam = ((hTerrain + bulge) - losH) * sqrt(twoSpanLOverLambda / (d1 * d2));
-              maxL = max(maxL, vParam);
-            } else {
-              float d1 = (frac - domFrac) * distM;
-              float d2 = spanR - d1;
-              float bulge = (d1 * d2) * inv2kRe;
-              float losH = domH + dhR * (d1 / spanR);
-              float vParam = ((hTerrain + bulge) - losH) * sqrt(twoSpanROverLambda / (d1 * d2));
-              maxR = max(maxR, vParam);
-            }
-          }
-          diffLoss += 0.5 * calcKnifeEdgeLoss(maxL) + 0.5 * calcKnifeEdgeLoss(maxR);
-        }
-        diffLoss = min(diffLoss, 48.0);
+
+      float lBActual = 0.0;
+      float arrSlope = max(0.0, (sA.z - rxAmslM) / distM);
+      if (sTim < sTr) {
+        lBActual = calcKnifeEdgeLoss(vLosMax);
+      } else {
+        float dB = clamp((rxAmslM - sA.z + sRim * distM) / max(sTim + sRim, 1e-9), 1.0, distM - 1.0);
+        float hB = sA.z + sTim * dB;
+        float losB = sA.z + dh * (dB / distM);
+        float vB = (hB - losB) * sqrt(twoDistOverLambda / (dB * (distM - dB)));
+        lBActual = calcKnifeEdgeLoss(vB);
+        arrSlope = max(0.0, sRim);
       }
+
+      float hMean = sumH / nF;
+      float varF = (nF * (nF + 1.0)) / (12.0 * (nF - 1.0));
+      float slopeF = sumFh / max(varF, 1e-9);
+      float hst = min(txGroundM, hMean - 0.5 * slopeF);
+      float hsr = min(rxGroundM, hMean + 0.5 * slopeF);
+      float htEff = max(1.0, sA.z - hst);
+      float hrEff = max(1.0, rxAmslM - hsr);
+
+      float fT = clamp(sqrt(2.0 * ae * htEff) / distM, 0.01, 0.99);
+      float fR = clamp(sqrt(2.0 * ae * hrEff) / distM, 0.01, 0.99);
+      float sTimS = (fT * (1.0 - fT) * distM * inv2ae - htEff) / (fT * distM);
+      float sRimS = (fR * (1.0 - fR) * distM * inv2ae - hrEff) / (fR * distM);
+      float sTrS = (hrEff - htEff) / distM;
+
+      float lBSmooth = 0.0;
+      if (sTimS < sTrS) {
+        float dHalf = 0.5 * distM;
+        float vS = (dHalf * dHalf * inv2ae - 0.5 * (htEff + hrEff)) * sqrt(twoDistOverLambda / (dHalf * dHalf));
+        lBSmooth = calcKnifeEdgeLoss(vS);
+      } else {
+        float dBs = clamp((hrEff - htEff + sRimS * distM) / max(sTimS + sRimS, 1e-9), 1.0, distM - 1.0);
+        float hBs = htEff + sTimS * dBs;
+        float losBs = htEff + (hrEff - htEff) * (dBs / distM);
+        float vBs = (hBs - losBs) * sqrt(twoDistOverLambda / (dBs * (distM - dBs)));
+        lBSmooth = calcKnifeEdgeLoss(vBs);
+      }
+
+      float lSph = calcSphericalDiff(distM, freqMHz, htEff, hrEff, ae, lambdaM);
+      diffLoss = min(lBActual + max(0.0, lSph - lBSmooth), 55.0);
+      waterFrac = float(waterCount) / nF;
+      arrAngleRad = atan(arrSlope);
     }
 
-    float rsrp = rsrpNoDiff - diffLoss;
+    float clutterLoss = calcSlantCanopyClutter(
+      uFoliageLevel,
+      freqMHz,
+      uRxHeightAglM,
+      isOverWater,
+      waterFrac,
+      uOverWaterBonus,
+      arrAngleRad
+    );
+
+    float rsrp = sB.y - patternAtten - (baseLoss + rainLoss + clutterLoss + diffLoss);
     bestRsrp = max(bestRsrp, rsrp);
     if (rsrp > -155.0) {
       sumMw += pow(10.0, rsrp * 0.1);

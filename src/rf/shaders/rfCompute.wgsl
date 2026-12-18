@@ -1,6 +1,12 @@
 // Isolated Offscreen WebGPU Compute Shader for Terrain-Aware RF Propagation
 // Traceability: docs/RF_METHODOLOGY_AND_VERIFICATION.md Section 2
 // Exact parity with src/rf/propagation.ts and src/rf/shaders/rfFallback.glsl.ts
+//
+// Physics:
+//  - Default modelId=3: ITU-R P.1812-6 / P.526-15 single-pass Delta-Bullington diffraction
+//    (terrain + smooth-earth spherical diffraction) + ITU-R P.833-10 slant-path canopy clutter
+//    + path-water-fraction over-sea clarity (no Hata+diffraction double-counting, no coast cliffs).
+//  - Cuts DEM memory reads ~2x vs 2-pass Deygout while preserving exact 0.000 dB early-out.
 
 struct GridParams {
   outWidth: u32,
@@ -15,7 +21,7 @@ struct GridParams {
   demMaxLng: f32,
   demMinLat: f32,
   demMaxLat: f32,
-  modelId: u32,            // 0=FSPL, 1=Hata Rural, 2=COST-231, 3=Terrain-aware empirical
+  modelId: u32,            // 0=FSPL, 1=Hata Rural, 2=COST-231, 3=ITU-R P.1812 Delta-Bullington
   diffractionEnabled: u32, // 0 or 1
   combineMode: u32,        // 0=max-rsrp, 1=sum-mw
   overWaterBonus: u32,     // 0 or 1
@@ -35,7 +41,7 @@ struct SectorGpu {
   txAmslM: f32,
   txAglM: f32,
   freqMHz: f32,
-  eirpBaseDbm: f32,    // per-resource-element EIRP: txPowerDbm - feederLossDb + peakGainDbi - 10log10(12*N_RB)
+  eirpBaseDbm: f32,    // per-resource-element EIRP: txPowerDbm - feederLossDb + peakGainDbi - 10log10(12*N_RB) - fadeMarginDb
   azimuthDeg: f32,
   hpbwDeg: f32,
   vpbwDeg: f32,
@@ -86,6 +92,102 @@ fn calcKnifeEdgeLoss(v: f32) -> f32 {
   return max(0.0, 6.9 + 20.0 * log10f(max(term, 1e-6)));
 }
 
+fn fxSph(xIn: f32) -> f32 {
+  let x = max(xIn, 1e-4);
+  if (x >= 1.6) {
+    return 11.0 + 10.0 * log10f(x) - 17.6 * x;
+  }
+  return -20.0 * log10f(x) - 5.6488 * pow(x, 1.425);
+}
+
+fn gySph(yIn: f32) -> f32 {
+  let b = max(yIn, 1e-4);
+  if (b > 2.0) {
+    return 17.6 * sqrt(b - 1.1) - 5.0 * log10f(b - 1.1) - 8.0;
+  }
+  return 20.0 * log10f(b + 0.1 * b * b * b);
+}
+
+fn calcSphericalDiff(distM: f32, freqMHz: f32, htEff: f32, hrEff: f32, ae: f32, lambdaM: f32) -> f32 {
+  let aeKm = ae * 0.001;
+  let dKm = max(distM, 1.0) * 0.001;
+  let ht = max(htEff, 1.0);
+  let hr = max(hrEff, 1.0);
+  let f = max(freqMHz, 1.0);
+
+  let f13 = pow(f, 0.33333334);
+  let f23 = f13 * f13;
+  let ae13 = pow(aeKm, -0.33333334);
+  let ae23 = ae13 * ae13;
+
+  let X = 2.188 * f13 * ae23 * dKm;
+  let Y1 = 9.575e-3 * f23 * ae13 * ht;
+  let Y2 = 9.575e-3 * f23 * ae13 * hr;
+
+  let dLos = sqrt(2.0 * ae * ht) + sqrt(2.0 * ae * hr);
+  if (distM >= dLos) {
+    return max(0.0, -(fxSph(X) + gySph(Y1) + gySph(Y2)));
+  }
+
+  let cVal = (ht - hr) / (ht + hr);
+  let mVal = (distM * distM) / (4.0 * ae * (ht + hr));
+  let bG = clamp(0.5 * (1.0 + cVal / (1.0 + mVal)), 0.01, 0.99);
+  let d1G = bG * distM;
+  let d2G = distM - d1G;
+  let hClear = ht + (hr - ht) * bG - (d1G * d2G) / (2.0 * ae);
+  let f1G = sqrt((lambdaM * d1G * d2G) / max(distM, 1.0));
+  if (hClear >= f1G) {
+    return 0.0;
+  }
+
+  let xLos = 2.188 * f13 * ae23 * (dLos * 0.001);
+  let lAtLos = max(0.0, -(fxSph(xLos) + gySph(Y1) + gySph(Y2)));
+  let frac = clamp(1.0 - hClear / max(f1G, 0.5), 0.0, 1.0);
+  return lAtLos * frac * 0.6;
+}
+
+fn calcSlantCanopyClutter(
+  foliageLevel: u32,
+  freqMHz: f32,
+  rxHeightAglM: f32,
+  isOverWater: bool,
+  waterFraction: f32,
+  overWaterBonus: u32,
+  arrivalAngleRad: f32
+) -> f32 {
+  let wf = clamp(waterFraction, 0.0, 1.0);
+  let seaBonus = select(0.0, -1.5 * wf, overWaterBonus == 1u);
+  if (isOverWater) {
+    return seaBonus;
+  }
+
+  var canopyH: f32 = 18.0;
+  var gammaBase: f32 = 0.28;
+  var amBase: f32 = 24.0;
+  if (foliageLevel == 0u) {
+    canopyH = 5.0;
+    gammaBase = 0.08;
+    amBase = 6.0;
+  } else if (foliageLevel == 1u) {
+    canopyH = 12.0;
+    gammaBase = 0.16;
+    amBase = 15.0;
+  }
+
+  let hBelow = max(0.0, canopyH - rxHeightAglM);
+  if (hBelow <= 0.0) {
+    return seaBonus;
+  }
+
+  let fScale = pow(max(freqMHz, 400.0) / 700.0, 0.39);
+  let gamma = gammaBase * fScale;
+  let aM = amBase * fScale;
+  let sinA = max(sin(max(0.0, arrivalAngleRad)), 0.07);
+  let dCanopy = min(hBelow / sinA, 220.0);
+  let aCanopy = aM * (1.0 - exp(-(dCanopy * gamma) / max(aM, 0.1)));
+  return aCanopy + seaBonus;
+}
+
 fn shortestAngleDelta(a: f32, b: f32) -> f32 {
   var d = (a - b + 180.0) - floor((a - b + 180.0) / 360.0) * 360.0 - 180.0;
   if (d < -180.0) {
@@ -113,7 +215,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rxGroundM = sampleDemGrid(rxGx, rxGy);
   let rxAmslM = rxGroundM + params.rxHeightAglM;
   let isOverWater = rxGroundM <= 0.6;
-  let inv2kRe = 1.0 / (2.0 * max(params.kFactor, 0.25) * R_EARTH_M);
+  let ae = max(params.kFactor, 0.25) * R_EARTH_M;
+  let inv2ae = 1.0 / (2.0 * ae);
+  let minClutter = select(0.0, -1.5, params.overWaterBonus == 1u);
 
   var bestRsrp: f32 = -160.0;
   var sumMw: f32 = 0.0;
@@ -130,13 +234,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let distKm = distM * 0.001;
-    let lambdaM = C_LIGHT / (max(sec.freqMHz, 1.0) * 1e6);
+    let freqMHz = max(sec.freqMHz, 1.0);
+    let lambdaM = C_LIGHT / (freqMHz * 1e6);
     let fsplDb = 20.0 * log10f((4.0 * PI * distM) / lambdaM);
 
-    // Base propagation model
+    // Base propagation model (model 0=FSPL, 1=Hata Rural, 2=COST-231, 3=P.1812 FSPL + Delta-Bullington)
     var baseLoss = fsplDb;
     if (params.modelId == 1u) {
-      let f = clamp(sec.freqMHz, 150.0, 2000.0);
+      let f = clamp(freqMHz, 150.0, 2000.0);
       let logF = log10f(f);
       let hb = clamp(sec.txAglM, 10.0, 200.0);
       let hm = clamp(params.rxHeightAglM, 1.0, 10.0);
@@ -146,7 +251,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let lOpen = lUrban - 4.78 * logF * logF + 18.33 * logF - 40.94;
       baseLoss = max(fsplDb, lOpen);
     } else if (params.modelId == 2u) {
-      let f = clamp(sec.freqMHz, 500.0, 3800.0);
+      let f = clamp(freqMHz, 500.0, 3800.0);
       let logF = log10f(f);
       let hb = clamp(sec.txAglM, 10.0, 200.0);
       let hm = clamp(params.rxHeightAglM, 1.0, 10.0);
@@ -154,26 +259,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let logHb = log10f(hb);
       let lCost = 46.3 + 33.9 * logF - 13.82 * logHb - aHm + (44.9 - 6.55 * logHb) * log10f(max(distKm, 0.1)) - 8.0;
       baseLoss = max(fsplDb, lCost);
-    } else if (params.modelId == 3u) {
-      if (isOverWater) {
-        let htSea = max(sec.txAmslM - rxGroundM, 1.0);
-        let hrSea = max(params.rxHeightAglM, 1.0);
-        baseLoss = max(fsplDb, 40.0 * log10f(distM) - 20.0 * log10f(htSea) - 20.0 * log10f(hrSea));
-      } else {
-        let f = clamp(sec.freqMHz, 150.0, 3800.0);
-        let logF = log10f(f);
-        let hb = clamp(sec.txAmslM - rxGroundM, 10.0, 200.0);
-        let hm = clamp(params.rxHeightAglM, 1.0, 10.0);
-        let aHm = (1.1 * logF - 0.7) * hm - (1.56 * logF - 0.8);
-        let logHb = log10f(hb);
-        let distTerm = (44.9 - 6.55 * logHb) * log10f(max(distKm, 0.1));
-        var urban = 46.3 + 33.9 * logF - 13.82 * logHb - aHm + distTerm;
-        if (f <= 1500.0) {
-          urban = 69.55 + 26.16 * logF - 13.82 * logHb - aHm + distTerm;
-        }
-        let openAreaLoss = urban - 4.78 * logF * logF + 18.33 * logF - 40.94;
-        baseLoss = max(fsplDb, openAreaLoss);
-      }
     }
 
     // Rain fade (ITU-R P.530)
@@ -181,21 +266,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (sec.gammaR > 0.0) {
       let rFactor = 1.0 / (1.0 + distKm / max(sec.rainD0, 4.0));
       rainLoss = sec.gammaR * distKm * rFactor;
-    }
-
-    // Coconut canopy foliage vs over-water bonus
-    var clutterLoss: f32 = 0.0;
-    if (isOverWater) {
-      clutterLoss = select(0.0, -1.5, params.overWaterBonus == 1u);
-    } else {
-      let freqScale = pow(max(sec.freqMHz, 400.0) / 700.0, 0.38);
-      if (params.foliageLevel == 0u) {
-        clutterLoss = 2.2 * freqScale;
-      } else if (params.foliageLevel == 1u) {
-        clutterLoss = 7.0 * freqScale;
-      } else {
-        clutterLoss = 13.0 * freqScale;
-      }
     }
 
     // 3D Sector Antenna Pattern Gain Roll-Off
@@ -215,19 +285,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vertAtten = min(12.0 * ratioV * ratioV, 20.0);
     let patternAtten = min(horizAtten + vertAtten, 28.0);
 
-    // Exact diffraction-free upper bound early-out (0.000 dB error)
-    let rsrpNoDiff = sec.eirpBaseDbm - patternAtten - (baseLoss + rainLoss + clutterLoss);
-    if (params.combineMode == 0u && rsrpNoDiff <= bestRsrp) {
+    // Exact upper-bound early-out before raymarch (0.000 dB error: diffLoss >= 0, clutter >= minClutter)
+    let rsrpUpper = sec.eirpBaseDbm - patternAtten - (baseLoss + rainLoss + minClutter);
+    if (params.combineMode == 0u && rsrpUpper <= bestRsrp) {
       continue;
     }
-    if (params.combineMode == 1u && rsrpNoDiff <= -155.0) {
+    if (params.combineMode == 1u && rsrpUpper <= -155.0) {
       continue;
     }
 
-    // Deygout terrain diffraction (matches calcTerrainDiffractionDb), ~1 sample per 50 m
+    // Single-pass ITU-R P.1812-6 Delta-Bullington diffraction + path water fraction + arrival angle
     var diffLoss: f32 = 0.0;
+    var waterFrac: f32 = select(0.0, 1.0, isOverWater);
+    var arrAngleRad: f32 = atan(max(0.0, (sec.txAmslM - rxAmslM) / distM));
+
     if (params.diffractionEnabled == 1u && distM > 120.0) {
       let steps: u32 = u32(clamp(ceil(distM / 50.0), 16.0, 160.0));
+      let nF = f32(steps + 1u);
       let invSteps = 1.0 / f32(steps);
       let txGx = (sec.lng - params.demMinLng) * demScaleX;
       let txGy = (params.demMaxLat - sec.lat) * demScaleY;
@@ -235,63 +309,94 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let dGy = rxGy - txGy;
       let twoDistOverLambda = (2.0 * distM) / lambdaM;
       let dh = rxAmslM - sec.txAmslM;
+      let sTr = dh / distM;
+      let txGroundM = sec.txAmslM - sec.txAglM;
 
-      var maxV: f32 = -10.0;
-      var domIdx: u32 = 0u;
-      var domH: f32 = 0.0;
+      var sumH: f32 = txGroundM + rxGroundM;
+      var sumFh: f32 = -0.5 * txGroundM + 0.5 * rxGroundM;
+      var waterCount: u32 = select(0u, 1u, txGroundM <= 0.6) + select(0u, 1u, isOverWater);
+
+      var sTim: f32 = -1e9;
+      var sRim: f32 = -1e9;
+      var vLosMax: f32 = -10.0;
+
       for (var i: u32 = 1u; i < steps; i = i + 1u) {
         let frac = f32(i) * invSteps;
         let hTerrain = sampleDemGrid(txGx + dGx * frac, txGy + dGy * frac);
+        sumH = sumH + hTerrain;
+        sumFh = sumFh + (frac - 0.5) * hTerrain;
+        if (hTerrain <= 0.6) {
+          waterCount = waterCount + 1u;
+        }
         let d1 = frac * distM;
         let d2 = distM - d1;
-        let bulge = (d1 * d2) * inv2kRe;
+        let hEff = hTerrain + (d1 * d2) * inv2ae;
+        let sT = (hEff - sec.txAmslM) / d1;
+        let sR = (hEff - rxAmslM) / d2;
+        sTim = max(sTim, sT);
+        sRim = max(sRim, sR);
         let losH = sec.txAmslM + dh * frac;
-        let vParam = ((hTerrain + bulge) - losH) * sqrt(twoDistOverLambda / (d1 * d2));
-        if (vParam > maxV) {
-          maxV = vParam;
-          domIdx = i;
-          domH = hTerrain;
-        }
+        let vParam = (hEff - losH) * sqrt(twoDistOverLambda / (d1 * d2));
+        vLosMax = max(vLosMax, vParam);
       }
-      if (maxV > -0.78) {
-        diffLoss = calcKnifeEdgeLoss(maxV);
-        if (maxV > 0.0) {
-          let domFrac = f32(domIdx) * invSteps;
-          let spanL = domFrac * distM;
-          let spanR = distM - spanL;
-          let twoSpanLOverLambda = (2.0 * spanL) / lambdaM;
-          let twoSpanROverLambda = (2.0 * spanR) / lambdaM;
-          let dhL = domH - sec.txAmslM;
-          let dhR = rxAmslM - domH;
-          var maxL: f32 = -10.0;
-          var maxR: f32 = -10.0;
-          for (var i: u32 = 1u; i < steps; i = i + 1u) {
-            if (i == domIdx) {
-              continue;
-            }
-            let frac = f32(i) * invSteps;
-            let hTerrain = sampleDemGrid(txGx + dGx * frac, txGy + dGy * frac);
-            if (i < domIdx) {
-              let d1 = frac * distM;
-              let d2 = spanL - d1;
-              let bulge = (d1 * d2) * inv2kRe;
-              let losH = sec.txAmslM + dhL * (d1 / spanL);
-              maxL = max(maxL, ((hTerrain + bulge) - losH) * sqrt(twoSpanLOverLambda / (d1 * d2)));
-            } else {
-              let d1 = (frac - domFrac) * distM;
-              let d2 = spanR - d1;
-              let bulge = (d1 * d2) * inv2kRe;
-              let losH = domH + dhR * (d1 / spanR);
-              maxR = max(maxR, ((hTerrain + bulge) - losH) * sqrt(twoSpanROverLambda / (d1 * d2)));
-            }
-          }
-          diffLoss = diffLoss + 0.5 * calcKnifeEdgeLoss(maxL) + 0.5 * calcKnifeEdgeLoss(maxR);
-        }
-        diffLoss = min(diffLoss, 48.0);
+
+      var lBActual: f32 = 0.0;
+      var arrSlope: f32 = max(0.0, (sec.txAmslM - rxAmslM) / distM);
+      if (sTim < sTr) {
+        lBActual = calcKnifeEdgeLoss(vLosMax);
+      } else {
+        let dB = clamp((rxAmslM - sec.txAmslM + sRim * distM) / max(sTim + sRim, 1e-9), 1.0, distM - 1.0);
+        let hB = sec.txAmslM + sTim * dB;
+        let losB = sec.txAmslM + dh * (dB / distM);
+        let vB = (hB - losB) * sqrt(twoDistOverLambda / (dB * (distM - dB)));
+        lBActual = calcKnifeEdgeLoss(vB);
+        arrSlope = max(0.0, sRim);
       }
+
+      let hMean = sumH / nF;
+      let varF = (nF * (nF + 1.0)) / (12.0 * (nF - 1.0));
+      let slopeF = sumFh / max(varF, 1e-9);
+      let hst = min(txGroundM, hMean - 0.5 * slopeF);
+      let hsr = min(rxGroundM, hMean + 0.5 * slopeF);
+      let htEff = max(1.0, sec.txAmslM - hst);
+      let hrEff = max(1.0, rxAmslM - hsr);
+
+      let fT = clamp(sqrt(2.0 * ae * htEff) / distM, 0.01, 0.99);
+      let fR = clamp(sqrt(2.0 * ae * hrEff) / distM, 0.01, 0.99);
+      let sTimS = (fT * (1.0 - fT) * distM * inv2ae - htEff) / (fT * distM);
+      let sRimS = (fR * (1.0 - fR) * distM * inv2ae - hrEff) / (fR * distM);
+      let sTrS = (hrEff - htEff) / distM;
+
+      var lBSmooth: f32 = 0.0;
+      if (sTimS < sTrS) {
+        let dHalf = 0.5 * distM;
+        let vS = (dHalf * dHalf * inv2ae - 0.5 * (htEff + hrEff)) * sqrt(twoDistOverLambda / (dHalf * dHalf));
+        lBSmooth = calcKnifeEdgeLoss(vS);
+      } else {
+        let dBs = clamp((hrEff - htEff + sRimS * distM) / max(sTimS + sRimS, 1e-9), 1.0, distM - 1.0);
+        let hBs = htEff + sTimS * dBs;
+        let losBs = htEff + (hrEff - htEff) * (dBs / distM);
+        let vBs = (hBs - losBs) * sqrt(twoDistOverLambda / (dBs * (distM - dBs)));
+        lBSmooth = calcKnifeEdgeLoss(vBs);
+      }
+
+      let lSph = calcSphericalDiff(distM, freqMHz, htEff, hrEff, ae, lambdaM);
+      diffLoss = min(lBActual + max(0.0, lSph - lBSmooth), 55.0);
+      waterFrac = f32(waterCount) / nF;
+      arrAngleRad = atan(arrSlope);
     }
 
-    let rsrp = rsrpNoDiff - diffLoss;
+    let clutterLoss = calcSlantCanopyClutter(
+      params.foliageLevel,
+      freqMHz,
+      params.rxHeightAglM,
+      isOverWater,
+      waterFrac,
+      params.overWaterBonus,
+      arrAngleRad
+    );
+
+    let rsrp = sec.eirpBaseDbm - patternAtten - (baseLoss + rainLoss + clutterLoss + diffLoss);
     if (rsrp > bestRsrp) {
       bestRsrp = rsrp;
     }

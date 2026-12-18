@@ -2,10 +2,10 @@ import { ITU_P838_COEFFS, RSRP_TIERS } from './constants';
 import { getBandPreset } from '../data/presets';
 import { sampleDemElevation, type DemBounds, type DemGrid } from './demLoader';
 import {
-  calcFoliageClutterDb,
   calcModelBaseLossDb,
   calcRainFadeDb,
   calcRsrpPerReOffsetDb,
+  calcSlantCanopyClutterDb,
   diffractionSampleCount,
   calcSectorAntennaGainDb,
   calcTerrainDiffractionDb,
@@ -277,9 +277,19 @@ export class GpuRfSolver {
   private gpuDemBuffer: GPUBuffer | null = null;
   private gpuDemRef: DemGrid | null = null;
   private gpuUniformBuffer: GPUBuffer | null = null;
+  private gpuSecBuffer: GPUBuffer | null = null;
+  private gpuSecCapacity = 0;
   private gpuOutBuffer: GPUBuffer | null = null;
   private gpuReadbackBuffer: GPUBuffer | null = null;
   private gpuOutByteSize = 0;
+  private gpuBindGroup: unknown = null;
+  private gpuBindDemRef: GPUBuffer | null = null;
+  private gpuBindSecRef: GPUBuffer | null = null;
+  private gpuBindOutRef: GPUBuffer | null = null;
+  private gpuUBufData = new ArrayBuffer(96);
+  private gpuU32 = new Uint32Array(this.gpuUBufData);
+  private gpuF32 = new Float32Array(this.gpuUBufData);
+  private gpuSecData = new Float32Array(12);
 
   // WebGL2 fallback state
   private glCanvas: HTMLCanvasElement | null = null;
@@ -627,10 +637,9 @@ export class GpuRfSolver {
     const device = this.gpuDevice!;
     const demBuf = this.ensureWebGpuDem(dem);
 
-    // Pack GridParams uniform buffer (24 * 4 = 96 bytes)
-    const uBufData = new ArrayBuffer(96);
-    const u32 = new Uint32Array(uBufData);
-    const f32 = new Float32Array(uBufData);
+    // Pack GridParams uniform buffer (24 * 4 = 96 bytes) using reusable typed views
+    const u32 = this.gpuU32;
+    const f32 = this.gpuF32;
     u32[0] = width;
     u32[1] = height;
     u32[2] = dem.width;
@@ -659,11 +668,16 @@ export class GpuRfSolver {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
     }
-    device.queue.writeBuffer(this.gpuUniformBuffer, 0, uBufData);
+    device.queue.writeBuffer(this.gpuUniformBuffer, 0, this.gpuUBufData);
 
-    // Pack SectorGpu storage buffer (12 floats = 48 bytes per sector)
-    const secData = new Float32Array(Math.max(sectors.length, 1) * 12);
-    sectors.forEach((s, i) => {
+    // Pack SectorGpu storage buffer (12 floats = 48 bytes per sector), reusing persistent GPU buffer
+    const neededSectors = Math.max(sectors.length, 1);
+    if (this.gpuSecData.length < neededSectors * 12) {
+      this.gpuSecData = new Float32Array(neededSectors * 12);
+    }
+    const secData = this.gpuSecData;
+    for (let i = 0; i < sectors.length; i++) {
+      const s = sectors[i];
       const o = i * 12;
       secData[o] = s.lng;
       secData[o + 1] = s.lat;
@@ -677,13 +691,17 @@ export class GpuRfSolver {
       secData[o + 9] = s.totalTiltDeg;
       secData[o + 10] = s.gammaR;
       secData[o + 11] = s.rainD0;
-    });
+    }
 
-    const secBuffer = device.createBuffer({
-      size: secData.byteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(secBuffer, 0, secData);
+    if (!this.gpuSecBuffer || this.gpuSecCapacity < neededSectors) {
+      this.gpuSecBuffer?.destroy();
+      this.gpuSecCapacity = Math.max(neededSectors, 16);
+      this.gpuSecBuffer = device.createBuffer({
+        size: this.gpuSecCapacity * 12 * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+    }
+    device.queue.writeBuffer(this.gpuSecBuffer, 0, secData.buffer, secData.byteOffset, neededSectors * 12 * 4);
 
     const outByteSize = width * height * 4;
     if (!this.gpuOutBuffer || !this.gpuReadbackBuffer || this.gpuOutByteSize !== outByteSize) {
@@ -700,20 +718,30 @@ export class GpuRfSolver {
       this.gpuOutByteSize = outByteSize;
     }
 
-    const bindGroup = device.createBindGroup({
-      layout: this.gpuPipeline!.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.gpuUniformBuffer } },
-        { binding: 1, resource: { buffer: demBuf } },
-        { binding: 2, resource: { buffer: secBuffer } },
-        { binding: 3, resource: { buffer: this.gpuOutBuffer } },
-      ],
-    });
+    if (
+      !this.gpuBindGroup ||
+      this.gpuBindDemRef !== demBuf ||
+      this.gpuBindSecRef !== this.gpuSecBuffer ||
+      this.gpuBindOutRef !== this.gpuOutBuffer
+    ) {
+      this.gpuBindGroup = device.createBindGroup({
+        layout: this.gpuPipeline!.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.gpuUniformBuffer } },
+          { binding: 1, resource: { buffer: demBuf } },
+          { binding: 2, resource: { buffer: this.gpuSecBuffer } },
+          { binding: 3, resource: { buffer: this.gpuOutBuffer } },
+        ],
+      });
+      this.gpuBindDemRef = demBuf;
+      this.gpuBindSecRef = this.gpuSecBuffer;
+      this.gpuBindOutRef = this.gpuOutBuffer;
+    }
 
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();
     pass.setPipeline(this.gpuPipeline!);
-    pass.setBindGroup(0, bindGroup);
+    pass.setBindGroup(0, this.gpuBindGroup);
     pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
     pass.end();
     encoder.copyBufferToBuffer(this.gpuOutBuffer, 0, this.gpuReadbackBuffer, 0, outByteSize);
@@ -722,7 +750,6 @@ export class GpuRfSolver {
     await this.gpuReadbackBuffer.mapAsync(GPUMapMode.READ);
     const result = new Float32Array(this.gpuReadbackBuffer.getMappedRange().slice(0));
     this.gpuReadbackBuffer.unmap();
-    secBuffer.destroy();
 
     return result;
   }
@@ -834,6 +861,8 @@ export class GpuRfSolver {
     const maxRadiusM = env.coverageRadiusKm * 1000;
     const isSumMw = env.combineMode === 'sum-mw';
 
+    const minClutter = env.overWaterBonus ? -1.5 : 0;
+
     // Hoist per-tower ground elevations and active sectors outside the pixel loop
     const preTowers = towers
       .filter((t) => t.enabled)
@@ -843,10 +872,9 @@ export class GpuRfSolver {
         const activeSectors = t.sectors.filter((s) => s.enabled);
         return {
           tower: t,
+          txGround,
           txAmsl,
           activeSectors,
-          clutterLand: calcFoliageClutterDb(env.foliagePreset, t.frequencyMHz, false, env.overWaterBonus),
-          clutterWater: calcFoliageClutterDb(env.foliagePreset, t.frequencyMHz, true, env.overWaterBonus),
           maxGainDbi: activeSectors.reduce((m, s) => Math.max(m, s.gainDbi), -100),
         };
       })
@@ -884,35 +912,50 @@ export class GpuRfSolver {
             isWater
           );
           const rainLoss = calcRainFadeDb(distM / 1000, t.frequencyMHz, rainRate);
-          const clutter = isWater ? pt.clutterWater : pt.clutterLand;
-          const nonDiffLoss = baseLoss + rainLoss + clutter;
 
-          // Exact upper-bound early-out before diffraction raymarch
-          const towerBestUpper = referenceSignalEirpDbm(t, pt.maxGainDbi) - nonDiffLoss;
+          // Exact upper-bound early-out before diffraction raymarch (diffLoss >= 0, clutter >= minClutter)
+          const towerBestUpper = referenceSignalEirpDbm(t, pt.maxGainDbi) - (baseLoss + rainLoss + minClutter);
           if (!isSumMw && towerBestUpper <= bestRsrp) continue;
           if (isSumMw && towerBestUpper <= -155) continue;
 
           let diffLoss = 0;
+          let waterFrac = isWater ? 1 : 0;
+          let arrAngleRad = Math.atan(Math.max(0, (pt.txAmsl - rxAmsl) / distM));
+
           if (env.diffractionEnabled && distM > 120) {
             const steps = diffractionSampleCount(distM);
             profBuf.length = steps + 1;
             const dLng = lng - t.lng;
             const dLat = lat - t.lat;
-            for (let k = 0; k <= steps; k++) {
+            profBuf[0] = pt.txGround;
+            profBuf[steps] = rxGround;
+            for (let k = 1; k < steps; k++) {
               const f = k / steps;
               profBuf[k] = sampleDemElevation(dem, t.lng + dLng * f, t.lat + dLat * f);
             }
-            diffLoss = calcTerrainDiffractionDb(
+            const diff = calcTerrainDiffractionDb(
               profBuf,
               pt.txAmsl,
               rxAmsl,
               distM,
               t.frequencyMHz,
               env.earthKFactor
-            ).lossDb;
+            );
+            diffLoss = diff.lossDb;
+            waterFrac = diff.waterFraction;
+            arrAngleRad = diff.arrivalAngleRad;
           }
 
-          const totalLoss = nonDiffLoss + diffLoss;
+          const clutter = calcSlantCanopyClutterDb(
+            env.foliagePreset,
+            t.frequencyMHz,
+            env.rxHeightAglM,
+            isWater,
+            waterFrac,
+            env.overWaterBonus,
+            arrAngleRad
+          );
+          const totalLoss = baseLoss + rainLoss + clutter + diffLoss;
           const bearing = initialBearingDeg(t.lng, t.lat, lng, lat);
           const depression = (Math.atan2(pt.txAmsl - rxAmsl, distM) * 180) / Math.PI;
 
@@ -934,6 +977,58 @@ export class GpuRfSolver {
 }
 
 /**
+ * Single-allocation combination of N CoverageResults at matching dimensions.
+ * Replaces N-1 intermediate Float32Array allocations from pairwise reduce().
+ */
+export function combineCoverageList(
+  list: CoverageResult[],
+  combineMode: RFEnvironmentConfig['combineMode'],
+  skipDataUrl = true
+): CoverageResult {
+  if (list.length === 1) return list[0];
+  const t0 = performance.now();
+  const last = list[list.length - 1];
+  const len = list[0].rsrpGrid.length;
+  const out = new Float32Array(len);
+  const grids = list.map((c) => c.rsrpGrid);
+  const n = grids.length;
+
+  if (combineMode === 'sum-mw') {
+    for (let i = 0; i < len; i++) {
+      let sum = 0;
+      for (let g = 0; g < n; g++) {
+        const v = grids[g][i];
+        if (v > -155) sum += Math.pow(10, v * 0.1);
+      }
+      out[i] = sum > 0 ? 10 * Math.log10(sum) : -160;
+    }
+  } else {
+    out.set(grids[0]);
+    for (let g = 1; g < n; g++) {
+      const src = grids[g];
+      for (let i = 0; i < len; i++) {
+        if (src[i] > out[i]) out[i] = src[i];
+      }
+    }
+  }
+
+  let totalSectors = 0;
+  for (let g = 0; g < n; g++) totalSectors += list[g].sectorCount;
+
+  return {
+    backend: last.backend,
+    width: last.width,
+    height: last.height,
+    bounds: last.bounds,
+    rsrpGrid: out,
+    imageDataUrl: skipDataUrl ? '' : renderRsrpToDataUrl(out, last.width, last.height, RSRP_TIERS.outdoorMin, last.landMask),
+    computeMs: last.computeMs + (performance.now() - t0),
+    sectorCount: totalSectors,
+    landMask: last.landMask,
+  };
+}
+
+/**
  * Exact combination of two CoverageResults (e.g. cached existing-baseline + proposed-only)
  * at matching dimensions. Eliminates redundant re-solving of static baseline towers on edits/drags.
  */
@@ -943,38 +1038,7 @@ export function combineCoverageResults(
   combineMode: RFEnvironmentConfig['combineMode'],
   skipDataUrl = true
 ): CoverageResult {
-  const t0 = performance.now();
-  const len = base.rsrpGrid.length;
-  const out = new Float32Array(len);
-  const a = base.rsrpGrid;
-  const b = added.rsrpGrid;
-
-  if (combineMode === 'sum-mw') {
-    for (let i = 0; i < len; i++) {
-      const va = a[i];
-      const vb = b[i];
-      let sum = 0;
-      if (va > -155) sum += Math.pow(10, va * 0.1);
-      if (vb > -155) sum += Math.pow(10, vb * 0.1);
-      out[i] = sum > 0 ? 10 * Math.log10(sum) : -160;
-    }
-  } else {
-    for (let i = 0; i < len; i++) {
-      out[i] = a[i] >= b[i] ? a[i] : b[i];
-    }
-  }
-
-  return {
-    backend: added.backend,
-    width: added.width,
-    height: added.height,
-    bounds: added.bounds,
-    rsrpGrid: out,
-    imageDataUrl: skipDataUrl ? '' : renderRsrpToDataUrl(out, added.width, added.height, RSRP_TIERS.outdoorMin, added.landMask),
-    computeMs: added.computeMs + (performance.now() - t0),
-    sectorCount: base.sectorCount + added.sectorCount,
-    landMask: added.landMask,
-  };
+  return combineCoverageList([base, added], combineMode, skipDataUrl);
 }
 
 export const sharedGpuSolver = new GpuRfSolver();
