@@ -71,7 +71,9 @@ const PROBE_INIT_SCRIPT = `
     const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
     const t0 = performance.now() - tNav;
     perf.fetchCount++;
-    const isDemTile = url.includes('/data/dem-pack/');
+    // Only tiles the app stitches its own elevation from; the map streams its terrain tiles afterwards
+    const elevationReady = 'regionalDemReady' in perf.marks && 'visualDemReady' in perf.marks;
+    const isDemTile = !elevationReady && url.includes('/data/dem-pack/');
     const isDemBin = url.includes('/data/burias-dem');
     if (isDemTile) {
       perf.demTileFetchCount++;
