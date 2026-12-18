@@ -196,9 +196,9 @@ export function buildLandMask(
 
 /**
  * Map RSRP (dBm) to flat traffic-light colors:
- *   > -85 dBm  : green  (Strong)
- *   -85..-105  : yellow (OK)
- *   -105..cut  : orange (Weak, outdoors only)
+ *   > -82 dBm  : green  (Strong)
+ *   -82..-100  : yellow (OK)
+ *   -100..cut  : orange (Weak, outdoors only)
  *   < cutoff   : red on land (No signal), transparent at sea
  * When a land mask is given, sea pixels are faded so the island stays the focus.
  */

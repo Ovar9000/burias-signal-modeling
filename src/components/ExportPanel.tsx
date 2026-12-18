@@ -95,7 +95,7 @@ export function ExportPanel() {
       ),
       '',
       '## 2. Barangay Coverage Scorecard (Before vs. After)',
-      '| Barangay | Municipality | Before Usable+ | After Usable+ | Strong (> -85) | Usable (-85..-105) | Dead (< -115) |',
+      '| Barangay | Municipality | Before Usable+ | After Usable+ | Strong (> -82) | Usable (-82..-100) | Dead (< -110) |',
       '|---|---|---|---|---|---|---|',
       ...scoresAfter.map((s) => {
         const bef = beforeMap.get(s.barangay.id);

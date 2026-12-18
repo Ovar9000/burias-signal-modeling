@@ -219,10 +219,10 @@ export interface BarangayInfo {
 
 export interface BarangayCoverageScore {
   barangay: BarangayInfo;
-  strongPct: number; // > -85 dBm
-  usablePct: number; // -85..-105 dBm
-  outdoorPct: number; // -105..-115 dBm
-  deadPct: number; // < -115 dBm
+  strongPct: number; // > -82 dBm
+  usablePct: number; // -82..-100 dBm
+  outdoorPct: number; // -100..-110 dBm
+  deadPct: number; // < -110 dBm
   avgRsrpDbm: number;
   bestRsrpDbm: number;
 }
