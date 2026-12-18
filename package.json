@@ -20,6 +20,7 @@
     "data:towers": "python scripts/build_mcc515_towers.py"
   },
   "dependencies": {
+    "@vercel/analytics": "2.0.1",
     "lucide-react": "1.94.0",
     "maplibre-gl": "6.22.0",
     "pmtiles": "4.5.0",
