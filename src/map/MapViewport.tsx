@@ -855,7 +855,7 @@ export function MapViewport() {
             id: 'existing-point-label',
             type: 'symbol',
             source: 'existing-towers',
-            minzoom: 11.4,
+            minzoom: 12.6,
             filter: ['!', ['has', 'point_count']],
             layout: {
               'text-field': ['concat', 'Existing ', ['get', 'carrier'], ' tower'],
@@ -874,7 +874,12 @@ export function MapViewport() {
     });
 
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
-    map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: 'metric' }), 'bottom-left');
+    map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-right');
+    // Start with the map credits folded behind their (i) button; they unfold on click. This is
+    // MapLibre's own folded state: it opens them by itself only while the class is missing.
+    const credits = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+    credits?.classList.add('maplibregl-compact');
+    credits?.setAttribute('open', '');
 
     const threeLayer = new ThreeTowerLayer();
     threeLayerRef.current = threeLayer;
@@ -1061,6 +1066,8 @@ export function MapViewport() {
       for (const m of towerMarkersRef.current.values()) {
         const callout = m.getElement().querySelector('.spatial-pin-callout');
         if (callout) placed.push(callout.getBoundingClientRect());
+        const foot = m.getElement().querySelector('.spatial-pin-anchor');
+        if (foot) placed.push(foot.getBoundingClientRect());
       }
       for (const m of barangayMarkersRef.current.values()) {
         const el = m.getElement();
@@ -1071,8 +1078,8 @@ export function MapViewport() {
           if (overlaps(r)) visible = false;
           else placed.push(r);
         }
-        el.style.opacity = visible ? '1' : '0';
-        el.style.pointerEvents = visible ? 'auto' : 'none';
+        // Not opacity: MapLibre writes that itself to fade markers behind hills
+        el.style.visibility = visible ? 'visible' : 'hidden';
       }
     };
     const queueDeclutter = () => {
@@ -1775,7 +1782,7 @@ export function MapViewport() {
         el.className = 'spatial-pin-tower';
         el.style.zIndex = '24';
         el.innerHTML = `
-          <div class="spatial-pin-callout" title="Drag to move this tower · click to change its settings">
+          <div class="spatial-pin-callout" title="Drag to move this tower, click to change its settings">
             <span class="tower-dot w-2 h-2 rounded-full shrink-0"></span>
             <span class="tower-name font-medium"></span>
             <span class="tower-meta font-mono-num text-[10px] opacity-70"></span>
