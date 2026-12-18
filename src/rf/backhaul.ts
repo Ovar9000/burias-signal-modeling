@@ -19,6 +19,40 @@ import type {
 
 export type ElevationSampler = (lng: number, lat: number) => number;
 
+/** Ground this close to either dish is the site itself, not an obstacle on the path. */
+const SITE_CLEARING_M = 120;
+
+/**
+ * Terrain samples along a microwave path: one about every 50 m, matching the elevation grid.
+ * A fixed count is not safe here. 96 samples over 35 km is one every 370 m, which steps right
+ * over ridge tops and reports blocked paths as usable.
+ */
+export function backhaulSampleCount(distanceM: number): number {
+  return Math.max(64, Math.min(1400, Math.ceil(distanceM / 50) + 1));
+}
+
+/** Gain of a parabolic dish at 55% efficiency: 17.8 + 20 log10(D) + 20 log10(f). */
+export function calcDishGainDbi(diameterM: number, frequencyGHz: number): number {
+  return 17.8 + 20 * Math.log10(Math.max(diameterM, 0.1)) + 20 * Math.log10(Math.max(frequencyGHz, 0.5));
+}
+
+/**
+ * Share of the worst month the link stays above threshold, from multipath fading only
+ * (Vigants-Barnett: U = 6e-7 * C * f * d^3 * 10^(-A/10)). C runs from 1 over average land to 4
+ * over warm sea, where the layered evening air bends the beam most. Power cuts are not included.
+ */
+export function calcLinkAvailabilityPct(
+  distanceKm: number,
+  frequencyGHz: number,
+  fadeMarginDb: number,
+  seaShare: number
+): number {
+  if (fadeMarginDb <= 0) return 0;
+  const c = 1 + 3 * Math.max(0, Math.min(1, seaShare));
+  const outage = 6e-7 * c * frequencyGHz * distanceKm ** 3 * Math.pow(10, -fadeMarginDb / 10);
+  return 100 * (1 - Math.min(1, outage));
+}
+
 /**
  * Evaluate a Point-to-Point microwave link (or single hop of a multi-hop relay)
  * across terrain + curved Earth (k-factor) + First Fresnel Zone (F1 & 60% F1).
@@ -43,7 +77,6 @@ export function analyzeBackhaulLink(params: {
     rainCondition,
     customRainRateMmHr,
     sampleElevation,
-    numSamples = 96,
   } = params;
 
   const freqMHz = frequencyGHz * 1000;
@@ -51,6 +84,8 @@ export function analyzeBackhaulLink(params: {
     haversineDistanceM(donor.lng, donor.lat, receiver.lng, receiver.lat),
     50
   );
+  const numSamples = params.numSamples ?? backhaulSampleCount(totalDistM);
+  const siteClearingM = Math.min(SITE_CLEARING_M, totalDistM * 0.1);
   const distanceKm = totalDistM / 1000;
   const bearingDeg = initialBearingDeg(donor.lng, donor.lat, receiver.lng, receiver.lat);
 
@@ -70,6 +105,7 @@ export function analyzeBackhaulLink(params: {
   let worstObstructionDeficitM = 0;
   let extraDonorHeightNeeded = 0;
   let extraReceiverHeightNeeded = 0;
+  let seaSamples = 0;
 
   for (let i = 0; i < numSamples; i++) {
     const frac = i / (numSamples - 1);
@@ -80,6 +116,7 @@ export function analyzeBackhaulLink(params: {
 
     const terrainAmslM = sampleElevation(lng, lat);
     terrainHeights.push(terrainAmslM);
+    if (terrainAmslM <= 0.5) seaSamples++;
 
     const earthBulgeM = calcEarthBulgeM(d1M, d2M, kFactor);
     const effectiveTerrainM = terrainAmslM + earthBulgeM;
@@ -106,7 +143,7 @@ export function analyzeBackhaulLink(params: {
       midFresnel60M = fresnel60RadiusM;
     }
 
-    if (i > 1 && i < numSamples - 2) {
+    if (d1M > siteClearingM && d2M > siteClearingM) {
       if (clearanceRatio < minClearanceRatio) {
         minClearanceRatio = clearanceRatio;
       }
@@ -240,6 +277,13 @@ export function analyzeBackhaulLink(params: {
     recommendedDonorAglM: Math.max(15, Math.min(90, rawDonorRec)),
     recommendedReceiverAglM: Math.max(15, Math.min(90, rawRxRec)),
     needsHilltopCpe,
+    seaShare: seaSamples / numSamples,
+    availabilityPct: calcLinkAvailabilityPct(
+      distanceKm,
+      frequencyGHz,
+      fadeMarginDb,
+      seaSamples / numSamples
+    ),
     estimatedThroughputMbps,
     modulationSummary,
     samples,

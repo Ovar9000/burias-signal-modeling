@@ -159,6 +159,10 @@ export interface BackhaulLinkAnalysis {
   recommendedDonorAglM: number;
   recommendedReceiverAglM: number;
   needsHilltopCpe: boolean;
+  /** 0..1 share of the path over open water */
+  seaShare: number;
+  /** Percent of the worst month the link holds, multipath fading only */
+  availabilityPct: number;
   estimatedThroughputMbps: [number, number];
   modulationSummary: string;
   samples: PathProfileSample[];
