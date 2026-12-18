@@ -1133,6 +1133,8 @@ export function MapViewport() {
       zoom: cameraRequest.zoom,
       pitch: cameraRequest.pitch,
       bearing: cameraRequest.bearing,
+      // While presenting, sit the view above the story card
+      offset: useSimStore.getState().appMode === 'lgu' ? [0, -110] : [0, 0],
       duration: 1100,
       essential: true,
     });

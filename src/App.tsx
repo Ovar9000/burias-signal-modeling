@@ -4,10 +4,11 @@ import { FloatingHud } from './components/FloatingHud';
 import { LeftPanel } from './components/LeftPanel';
 import { SignalLegend } from './components/SignalLegend';
 import { StatusBanner } from './components/StatusBanner';
+import { StoryBar } from './components/StoryBar';
 import { MapViewport } from './map/MapViewport';
 import { useSimStore, type ComparisonMode } from './store/useSimStore';
 
-// Lazy-load secondary drawers and dialogs (keeps uPlot and modal code off initial critical path)
+// Lazy-load secondary drawers and dialogs (keeps modal code off the initial critical path)
 const BackhaulDrawer = lazy(() =>
   import('./components/BackhaulDrawer').then((m) => ({ default: m.BackhaulDrawer }))
 );
@@ -90,6 +91,7 @@ export function App() {
       <SignalLegend />
       <LeftPanel />
       <BarangayScorecard />
+      <StoryBar />
       <Suspense fallback={null}>
         {backhaulOpen && <BackhaulDrawer />}
         {methodologyOpen && <MethodologyDialog />}
