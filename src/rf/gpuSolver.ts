@@ -37,6 +37,15 @@ export interface CoverageResult {
   landMask: Uint8Array;
 }
 
+interface SolveParams {
+  towers: ProposedTower[];
+  dem: DemGrid;
+  env: RFEnvironmentConfig;
+  bounds: DemBounds;
+  resolution: number;
+  skipDataUrl?: boolean;
+}
+
 interface FlattenedSector {
   lng: number;
   lat: number;
@@ -484,14 +493,60 @@ export class GpuRfSolver {
     return tex;
   }
 
-  async solve(params: {
-    towers: ProposedTower[];
-    dem: DemGrid;
-    env: RFEnvironmentConfig;
-    bounds: DemBounds;
-    resolution: number;
-    skipDataUrl?: boolean;
-  }): Promise<CoverageResult> {
+  private queue: Promise<unknown> = Promise.resolve();
+  private towerCache = new Map<string, CoverageResult>();
+  private towerCacheDem: DemGrid | null = null;
+
+  /** Solves run one at a time: they share the same GPU buffers. */
+  solve(params: SolveParams): Promise<CoverageResult> {
+    const run = this.queue.then(() => this.solveNow(params));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * The signal of each enabled tower on its own, in order. Towers that have not changed since the
+   * last call are reused, so moving one tower solves only that one.
+   */
+  async solveEach(params: SolveParams): Promise<{ tower: ProposedTower; coverage: CoverageResult }[]> {
+    if (this.towerCacheDem !== params.dem) {
+      this.towerCache.clear();
+      this.towerCacheDem = params.dem;
+    }
+    const { heatmapOpacity: _o, terrainExaggeration: _t, showContours: _c, dramaticRelief: _r, ...rf } = params.env;
+    const shared = JSON.stringify([rf, params.bounds, params.resolution]);
+    const out: { tower: ProposedTower; coverage: CoverageResult }[] = [];
+    for (const tower of params.towers) {
+      if (!tower.enabled) continue;
+      const key =
+        shared +
+        JSON.stringify([
+          tower.lng,
+          tower.lat,
+          tower.heightAglM,
+          tower.bandId,
+          tower.frequencyMHz,
+          tower.txPowerDbm,
+          tower.feederLossDb,
+          tower.fadeMarginDb,
+          tower.sectors,
+        ]);
+      let coverage = this.towerCache.get(key);
+      if (!coverage) coverage = await this.solve({ ...params, towers: [tower], skipDataUrl: true });
+      // Re-inserting keeps the most recently used entries at the end
+      this.towerCache.delete(key);
+      this.towerCache.set(key, coverage);
+      out.push({ tower, coverage });
+    }
+    const keep = Math.max(24, params.towers.length * 2);
+    for (const key of this.towerCache.keys()) {
+      if (this.towerCache.size <= keep) break;
+      this.towerCache.delete(key);
+    }
+    return out;
+  }
+
+  private async solveNow(params: SolveParams): Promise<CoverageResult> {
     const t0 = performance.now();
     const backend = await this.init();
     const { towers, dem, env, bounds, resolution, skipDataUrl = false } = params;
