@@ -11,10 +11,7 @@ import {
 import { useSimStore } from '../store/useSimStore';
 import { SegmentedControl } from './ui/Controls';
 
-/**
- * Precision Cartographic Command Bar & Bottom Atlas Console.
- * Uses plain everyday labels while giving the simulator distinctive instrument craft.
- */
+/** Top bar (modes and tools) and bottom bar (what to show and where to look). */
 export function FloatingHud() {
   const appMode = useSimStore((s) => s.appMode);
   const uiTheme = useSimStore((s) => s.uiTheme);
@@ -23,7 +20,6 @@ export function FloatingHud() {
   const backhaulOpen = useSimStore((s) => s.backhaulOpen);
   const helpOpen = useSimStore((s) => s.helpOpen);
   const comparisonMode = useSimStore((s) => s.comparisonMode);
-  const activeCameraPresetId = useSimStore((s) => s.activeCameraPresetId);
   const towerCount = useSimStore((s) => s.proposedTowers.length);
 
   const setAppMode = useSimStore((s) => s.setAppMode);
@@ -40,22 +36,13 @@ export function FloatingHud() {
 
   return (
     <>
-      {/* TOP INSTRUMENT BAR */}
-      <header className="no-print pointer-events-none fixed top-3.5 left-4 right-4 z-30 flex items-center justify-between gap-3">
-        <div className="pointer-events-auto instrument-surface px-3 py-1.5 flex items-center gap-3 shrink-0">
+      {/* Modes and tools */}
+      <header className="no-print pointer-events-none fixed top-3.5 left-4 right-4 z-30 flex items-center justify-between gap-3 max-[700px]:flex-wrap max-[700px]:gap-2">
+        <div className="pointer-events-auto instrument-surface pl-3.5 pr-1.5 py-1.5 flex items-center gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <SpireMark />
-            <div className="flex items-baseline gap-2">
-              <span className="text-[15.5px] font-bold tracking-[-0.03em] text-[var(--ink-primary)] whitespace-nowrap">
-                Burias RF
-              </span>
-              <span className="hidden sm:inline text-[12px] text-[var(--ink-muted)] whitespace-nowrap">
-                Signal Atlas
-              </span>
-            </div>
+            <span className="chart-title text-[15.5px] font-semibold whitespace-nowrap">Burias signal atlas</span>
           </div>
-
-          <div className="h-4 w-px bg-[var(--glass-border-strong)]" />
 
           <SegmentedControl
             ariaLabel="Edit or present"
@@ -73,14 +60,14 @@ export function FloatingHud() {
             onClick={toggleUiTheme}
             title={uiTheme === 'dark' ? 'Switch to light chart (good for projectors)' : 'Switch to dark chart'}
             aria-label="Switch light or dark theme"
-            className="p-1.5 rounded-[2px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer spatial-transition"
+            className="p-1.5 rounded-[7px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer spatial-transition"
           >
             {uiTheme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
         </div>
 
         <nav aria-label="Main actions" className="pointer-events-auto shrink-0">
-          <div className="instrument-surface p-1 flex items-center gap-1">
+          <div className="instrument-surface p-1.5 flex items-center gap-1">
             {!isPresent && (
               <>
                 <CommandButton
@@ -100,8 +87,8 @@ export function FloatingHud() {
                 />
                 <CommandButton
                   icon={<Waypoints className="w-3.5 h-3.5" />}
-                  label="Internet link"
-                  title="Check how a tower connects back to the mainland network (shortcut: 2)"
+                  label="Signal source"
+                  title="See where each tower gets its signal from (shortcut: 2)"
                   active={backhaulOpen}
                   onClick={() => setBackhaulOpen(!backhaulOpen)}
                 />
@@ -127,7 +114,7 @@ export function FloatingHud() {
               onClick={() => setExportOpen(true)}
               title="Save a picture or a summary report"
               aria-label="Export picture or report"
-              className="p-1.5 rounded-[2px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer spatial-transition"
+              className="p-1.5 rounded-[7px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer spatial-transition"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -135,13 +122,11 @@ export function FloatingHud() {
         </nav>
       </header>
 
-      {/* BOTTOM CONSOLE DOCK: what to show + where to look */}
-      <div className="no-print fixed bottom-4 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100vw-32px)]">
-        <div className="instrument-surface px-2.5 py-1.5 flex items-center gap-2.5 flex-wrap justify-center">
-          <span className="text-[12px] text-[var(--ink-muted)] hidden md:inline">Show</span>
+      {/* What to show, and where to look */}
+      <div className="no-print pointer-events-none fixed bottom-4 inset-x-4 z-30 flex justify-center">
+        <div className="pointer-events-auto instrument-surface p-1.5 flex items-center gap-2 flex-wrap justify-center">
           <SegmentedControl
             ariaLabel="Show today's signal or with the new towers"
-            size="xs"
             value={comparisonMode}
             onChange={(v) => setComparisonMode(v)}
             options={[
@@ -150,27 +135,24 @@ export function FloatingHud() {
               { value: 'split', label: 'Side by side' },
             ]}
           />
-
           {!isPresent && (
-            <>
-              <div className="h-4 w-px bg-[var(--glass-border-strong)]" />
-              <span className="text-[12px] text-[var(--ink-muted)] hidden md:inline">Go to</span>
-              <SegmentedControl
-                ariaLabel="Jump the camera to an area"
-                size="xs"
-                value={
-                  activeCameraPresetId === 'burias-claveria' || activeCameraPresetId === 'regional-300km'
-                    ? activeCameraPresetId
-                    : 'san-pascual'
-                }
-                onChange={(id) => flyToPreset(id)}
-                options={[
-                  { value: 'san-pascual', label: 'San Pascual' },
-                  { value: 'burias-claveria', label: 'Whole island' },
-                  { value: 'regional-300km', label: 'Region' },
-                ]}
-              />
-            </>
+            <div className="flex items-center gap-0.5 pl-2 max-sm:hidden border-l border-[var(--glass-border-strong)]">
+              {[
+                { id: 'san-pascual', label: 'San Pascual' },
+                { id: 'burias-claveria', label: 'Whole island' },
+                { id: 'regional-300km', label: 'Region' },
+              ].map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  title={`Move the view: ${v.label}`}
+                  onClick={() => flyToPreset(v.id)}
+                  className="px-2.5 py-1.5 rounded-[7px] text-[12.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer spatial-transition whitespace-nowrap"
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
           )}
         </div>
       </div>
@@ -217,16 +199,16 @@ function CommandButton(props: {
 }) {
   const { icon, label, title, active, primary, onClick } = props;
   const base =
-    'px-2.5 py-1.5 rounded-[2px] text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer spatial-transition';
+    'px-3 py-1.5 rounded-[7px] text-[12.5px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer spatial-transition';
   const look = active
-    ? 'bg-[var(--active-bg)] text-[var(--active-fg)]'
+    ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] shadow-[var(--seg-active-shadow)]'
     : primary
-    ? 'border border-[var(--accent-brass)] bg-[var(--accent-brass-soft)] text-[var(--ink-primary)] hover:bg-[var(--active-bg)] hover:text-[var(--active-fg)]'
+    ? 'bg-[var(--active-bg)] text-[var(--active-fg)] hover:opacity-90'
     : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)]';
   return (
     <button type="button" aria-pressed={active} title={title} onClick={onClick} className={`${base} ${look}`}>
       {icon}
-      <span>{label}</span>
+      <span className="max-[1060px]:sr-only">{label}</span>
     </button>
   );
 }

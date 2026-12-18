@@ -391,11 +391,11 @@ async function measureInteractionsAndVisuals(cdp, outDir) {
   })()`, false);
   await new Promise((r) => setTimeout(r, 300));
 
-  // Interaction 3: Open Backhaul ("Internet link") drawer
+  // Interaction 3: Open Backhaul ("Signal source") drawer
   const tBackhaul = await cdp.eval(`(() => {
     const s = performance.now();
     const btns = Array.from(document.querySelectorAll('button'));
-    const b = btns.find(x => x.textContent?.includes('Internet link'));
+    const b = btns.find(x => x.textContent?.includes('Signal source'));
     b && b.click();
     return s;
   })()`, false);
