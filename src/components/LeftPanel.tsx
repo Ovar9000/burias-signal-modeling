@@ -15,12 +15,14 @@ import type {
   CarrierName,
   FoliagePresetId,
   PropagationModelId,
+  ProposedTower,
   RadioTech,
   RainConditionId,
   SectorPresetType,
   TowerStructureType,
 } from '../types/rf';
 import { describeFeed, FEED_STATUS, shortTowerName } from '../ui/feedText';
+import { describeBusyHour, describeService } from '../ui/servedText';
 import {
   AccordionSection,
   GlassSelect,
@@ -203,6 +205,7 @@ export function LeftPanel() {
             </div>
 
             <FeedSummary towerId={selectedTower.id} name={selectedTower.name} />
+            <ServiceSummary tower={selectedTower} />
 
             {/* Tower design */}
             <div className="space-y-1.5">
@@ -664,6 +667,19 @@ export function LeftPanel() {
         )}
       </div>
     </aside>
+  );
+}
+
+/** Who this tower serves, in a sentence or two */
+function ServiceSummary({ tower }: { tower: ProposedTower }) {
+  const site = useSimStore((s) => s.populationServed?.sites.find((x) => x.siteId === tower.id));
+  if (!site) return null;
+  const busyHour = describeBusyHour(site, tower);
+  return (
+    <div className="rounded-[9px] bg-[var(--glass-surface)] px-3 py-2.5 space-y-1.5 text-[12px] leading-snug text-[var(--ink-secondary)]">
+      <p>{describeService(site, shortTowerName(tower.name))}</p>
+      {busyHour && <p>{busyHour}</p>}
+    </div>
   );
 }
 

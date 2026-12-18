@@ -152,3 +152,15 @@ export function computePopulationServed(
     outsidePeople: outside,
   };
 }
+
+/** Average speed one busy 4G antenna gives everyone on it together, per MHz (NGMN 2011, table 1: 20.5 Mbps in 20 MHz). */
+const BUSY_MBPS_PER_MHZ = 20.5 / 20;
+/** Speed planned per phone user at the busiest hour (Elnashar 2018, section V: 50 kbps). */
+const BUSY_MBPS_PER_USER = 0.05;
+/** Rural Filipinos with a smartphone (Nielsen 2025, aged 10 and over). High for a whole population with children. */
+const SMARTPHONE_SHARE = 0.91;
+
+/** How many residents a tower's antennas can keep online at the busiest hour, before its signal is shared too thinly. */
+export function busyHourPeople(antennas: number, bandwidthMHz: number): number {
+  return (antennas * bandwidthMHz * BUSY_MBPS_PER_MHZ) / BUSY_MBPS_PER_USER / SMARTPHONE_SHARE;
+}

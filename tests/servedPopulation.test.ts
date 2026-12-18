@@ -7,7 +7,7 @@ import { createStandardSiteSectors, STANDARD_SITE } from '../src/data/presets';
 import { DEFAULT_K_FACTOR, RSRP_TIERS } from '../src/rf/constants';
 import { decodeBdemBuffer, type DemGrid } from '../src/rf/demLoader';
 import { combineCoverageResults, GpuRfSolver, sampleCoverageRsrp, type CoverageResult } from '../src/rf/gpuSolver';
-import { computePopulationServed, type TowerLayer } from '../src/rf/servedPopulation';
+import { busyHourPeople, computePopulationServed, type TowerLayer } from '../src/rf/servedPopulation';
 import type { BarangayInfo, ProposedTower, RFEnvironmentConfig } from '../src/types/rf';
 
 const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
@@ -98,6 +98,12 @@ describe('Giving people to towers', () => {
     expect(served.scoresAfter.map((s) => s.barangay.id)).toEqual(['a', 'b']);
     expect(served.scoresBefore[1]).toMatchObject({ people: 1100, usablePeople: 1000, usablePct: 91, deadPct: 9 });
     expect(served.scoresAfter[1]).toMatchObject({ people: 1100, usablePeople: 1100, usablePct: 100, deadPct: 0 });
+  });
+
+  it('sizes an antenna for the busiest hour', () => {
+    // 20.5 Mbps shared at 50 kbps each is 410 phone users, or about 450 residents
+    expect(busyHourPeople(1, 20)).toBeCloseTo(450.5, 0);
+    expect(busyHourPeople(3, 20)).toBeCloseTo(3 * busyHourPeople(1, 20), 6);
   });
 });
 

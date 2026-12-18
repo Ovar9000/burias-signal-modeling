@@ -1,4 +1,6 @@
-import type { SiteService } from '../types/rf';
+import { getBandPreset } from '../data/presets';
+import { busyHourPeople } from '../rf/servedPopulation';
+import type { ProposedTower, SiteService } from '../types/rf';
 
 /** Model figures, so shown to the nearest ten. */
 export function formatPeople(n: number): string {
@@ -24,4 +26,15 @@ export function describeService(site: SiteService, towerName: string): string {
     site.serves,
     site.newlyServed
   )}`;
+}
+
+/** Whether a new tower's antennas can carry the people it serves when everyone is online. */
+export function describeBusyHour(site: SiteService, tower: ProposedTower): string | null {
+  const antennas = tower.sectors.filter((s) => s.enabled).length;
+  if (site.serves === 0 || antennas === 0) return null;
+  const room = busyHourPeople(antennas, getBandPreset(tower.bandId).typicalBandwidthMHz);
+  const roomText = (Math.round(room / 50) * 50).toLocaleString('en-US');
+  return site.serves <= room
+    ? `Its antennas have room for about ${roomText} people at the busiest hour, enough for everyone it serves.`
+    : `At the busiest hour its antennas have room for only about ${roomText} people, so data will be slow. More antennas would help.`;
 }
