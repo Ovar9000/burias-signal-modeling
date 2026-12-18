@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { BURIAS_BARANGAYS } from '../data/barangays';
-import { buildExistingBaselineTowers } from '../data/existingTowers';
+import { BURIAS_BARANGAYS, BURIAS_ISLANDS, POPULATION_CELLS } from '../data/barangays';
+import { buildExistingBaselineTowers, existingSiteOf } from '../data/existingTowers';
 import { CAMERA_PRESETS } from '../data/presets';
 import { BURIAS_CENTER } from '../rf/constants';
 import {
@@ -14,9 +14,9 @@ import {
   type DemGrid,
 } from '../rf/demLoader';
 import { solveFeedNetwork, type LinkCache } from '../rf/feedNetwork';
+import { computePopulationServed } from '../rf/servedPopulation';
 import {
   combineCoverageResults,
-  computeBarangayScores,
   renderRsrpToDataUrl,
   sampleCoverageRsrp,
   sharedGpuSolver,
@@ -26,7 +26,7 @@ import {
   transientDragState,
   useSimStore,
 } from '../store/useSimStore';
-import type { ExistingTowerFeature, RFEnvironmentConfig } from '../types/rf';
+import type { ExistingTowerFeature } from '../types/rf';
 import { GpuTerrainRenderer } from './gpuTerrainRenderer';
 import {
   buildTerrainField,
@@ -39,6 +39,7 @@ import {
   type TerrainLook,
 } from './terrainVisuals';
 import { ThreeTowerLayer } from './ThreeTowerLayer';
+import { shortTowerName } from '../ui/feedText';
 import { colorForCoveragePct } from '../ui/signalLevels';
 
 declare global {
@@ -152,21 +153,6 @@ function ensureTerrariumProtocol(): void {
     // Clone ArrayBuffer so MapLibre can transfer it to its Web Worker without detaching our cache
     return { data: buf.slice(0) };
   });
-}
-
-function rfEnvKey(env: RFEnvironmentConfig): string {
-  return [
-    env.model,
-    env.rainCondition,
-    env.customRainRateMmHr,
-    env.foliagePreset,
-    env.overWaterBonus ? 1 : 0,
-    env.diffractionEnabled ? 1 : 0,
-    env.combineMode,
-    env.rxHeightAglM,
-    env.earthKFactor,
-    env.coverageRadiusKm,
-  ].join('|');
 }
 
 /**
@@ -337,12 +323,7 @@ export function MapViewport() {
   const [terrainFieldVersion, setTerrainFieldVersion] = useState(0);
   const terrainUrlsRef = useRef<string[]>([]);
   const declutterFnRef = useRef<(() => void) | null>(null);
-  const beforeCacheRef = useRef<{
-    dem: DemGrid;
-    envKey: string;
-    resolution: number;
-    result: CoverageResult;
-  } | null>(null);
+  const beforeCacheRef = useRef<{ layers: CoverageResult[]; result: CoverageResult } | null>(null);
   const hasSolvedOnceRef = useRef(false);
 
   const proposedTowers = useSimStore((s) => s.proposedTowers);
@@ -369,8 +350,7 @@ export function MapViewport() {
   const appMode = useSimStore((s) => s.appMode);
   const afterCoverage = useSimStore((s) => s.afterCoverage);
   const beforeCoverage = useSimStore((s) => s.beforeCoverage);
-  const barangayScoresAfter = useSimStore((s) => s.barangayScoresAfter);
-  const barangayScoresBefore = useSimStore((s) => s.barangayScoresBefore);
+  const populationServed = useSimStore((s) => s.populationServed);
 
   // 1. Load compact binary DEM grids (regional + visual), stitched contours, & MCC 515 towers in parallel on mount
   useEffect(() => {
@@ -1435,11 +1415,12 @@ export function MapViewport() {
   }
 
   // 7. Run GPU RF Propagation Solver (incremental: caches baseline towers & solves proposed towers separately!)
-  const triggerGpuSolve = (resolution: number, allowCache = true) => {
+  const triggerGpuSolve = (resolution: number) => {
     const st = useSimStore.getState();
     const dem = st.demGrid;
     if (!dem) return;
 
+    const t0 = performance.now();
     const seq = ++solveSeqRef.current;
     st.setSolving(true);
     const activeTowers = st.proposedTowers.map((t) =>
@@ -1453,61 +1434,51 @@ export function MapViewport() {
         : t
     );
 
-    const envKey = rfEnvKey(st.rfEnv);
-    const cached = beforeCacheRef.current;
-    const hitBefore =
-      allowCache &&
-      cached &&
-      cached.dem === dem &&
-      cached.envKey === envKey &&
-      cached.resolution === resolution
-        ? cached.result
-        : null;
+    const baselineTowers = buildExistingBaselineTowers(dem);
 
-    const baselineTowers = hitBefore ? null : buildExistingBaselineTowers(dem);
-
-    Promise.all([
-      sharedGpuSolver.solve({
-        towers: activeTowers,
+    // Each tower is solved on its own: the map shows them combined, the people count needs them apart
+    sharedGpuSolver
+      .solveEach({
+        towers: [...baselineTowers, ...activeTowers],
         dem,
         env: st.rfEnv,
         bounds: RF_COVERAGE_BOUNDS,
         resolution,
-        skipDataUrl: true,
-      }),
-      hitBefore
-        ? Promise.resolve(hitBefore)
-        : sharedGpuSolver.solve({
-            towers: baselineTowers!,
-            dem,
-            env: st.rfEnv,
-            bounds: RF_COVERAGE_BOUNDS,
-            resolution,
-            skipDataUrl: true,
-          }),
-    ])
-      .then(([proposedRes, beforeRes]) => {
+      })
+      .then((solved) => {
         if (seq !== solveSeqRef.current) return;
-        if (!hitBefore) {
-          beforeCacheRef.current = { dem, envKey, resolution, result: beforeRes };
-        }
-        const afterRes = combineCoverageResults(
-          beforeRes,
-          proposedRes,
-          st.rfEnv.combineMode,
-          true
-        );
+        const combine = (list: CoverageResult[]) =>
+          list.reduce((sum, c) => combineCoverageResults(sum, c, st.rfEnv.combineMode, true));
+        const grids = solved.map((s) => s.coverage);
+        const baseGrids = grids.slice(0, baselineTowers.length);
 
-        const scoresAfter = computeBarangayScores(BURIAS_BARANGAYS, afterRes);
-        const scoresBefore = !hitBefore || st.barangayScoresBefore.length === 0
-          ? computeBarangayScores(BURIAS_BARANGAYS, beforeRes)
-          : undefined;
+        const cached = beforeCacheRef.current;
+        const hitBefore = cached !== null && baseGrids.every((g, i) => g === cached.layers[i]);
+        const beforeRes = hitBefore ? cached.result : combine(baseGrids);
+        if (!hitBefore) beforeCacheRef.current = { layers: baseGrids, result: beforeRes };
+        const afterRes = {
+          ...combine([beforeRes, ...grids.slice(baselineTowers.length)]),
+          computeMs: performance.now() - t0,
+        };
+
+        const served = computePopulationServed(
+          solved.map(({ tower, coverage }, i) => ({
+            tower,
+            coverage,
+            existing: i < baselineTowers.length,
+            ...(i < baselineTowers.length
+              ? existingSiteOf(tower.id)
+              : { siteId: tower.id, siteName: shortTowerName(tower.name) }),
+          })),
+          POPULATION_CELLS,
+          BURIAS_BARANGAYS,
+          st.rfEnv.combineMode
+        );
 
         useSimStore.getState().setCoverageResults({
           after: afterRes,
           before: !hitBefore || !st.beforeCoverage ? beforeRes : undefined,
-          scoresAfter,
-          scoresBefore,
+          served,
         });
         window.__BURIAS_MARK__?.('rfSolved');
 
@@ -1539,11 +1510,11 @@ export function MapViewport() {
     if (!hasSolvedOnceRef.current) {
       // Immediate first solve on boot (0 ms debounce)
       hasSolvedOnceRef.current = true;
-      triggerGpuSolve(640, true);
+      triggerGpuSolve(640);
       return;
     }
     solveTimerRef.current = window.setTimeout(() => {
-      triggerGpuSolve(640, true);
+      triggerGpuSolve(640);
     }, 45);
     return () => {
       if (solveTimerRef.current) window.clearTimeout(solveTimerRef.current);
@@ -1809,7 +1780,7 @@ export function MapViewport() {
           const now = performance.now();
           if (now - lastDragSolve > 90) {
             lastDragSolve = now;
-            triggerGpuSolve(192, true);
+            triggerGpuSolve(192);
             solveFeeds();
           }
         });
@@ -1865,16 +1836,18 @@ export function MapViewport() {
 
     // Labels follow what the map shows: today's numbers in the "Today" view
     const shownScores =
-      comparisonMode === 'before' && barangayScoresBefore.length > 0 ? barangayScoresBefore : barangayScoresAfter;
+      (comparisonMode === 'before' ? populationServed?.scoresBefore : populationServed?.scoresAfter) ?? [];
     const scoreMap = new Map(shownScores.map((s) => [s.barangay.id, s]));
 
-    for (const brgy of BURIAS_BARANGAYS) {
+    for (const brgy of [...BURIAS_BARANGAYS, ...BURIAS_ISLANDS]) {
+      // The elevation data, and so the signal map, ends before Claveria's southern tip
+      if (brgy.lat < RF_COVERAGE_BOUNDS.minLat) continue;
       let marker = barangayMarkersRef.current.get(brgy.id);
       if (!marker) {
         const el = document.createElement('button');
         el.type = 'button';
         el.className = 'spatial-pin-brgy';
-        const shortName = brgy.name.replace(' (Poblacion)', '').replace(' (Rizal)', '');
+        const shortName = brgy.name.replace('Poblacion District', 'Poblacion');
         el.innerHTML = `
           <span class="spatial-brgy-pill">
             <span class="brgy-dot" style="width:5px;height:5px;border-radius:999px;flex-shrink:0"></span>
@@ -1895,20 +1868,23 @@ export function MapViewport() {
       }
 
       const score = scoreMap.get(brgy.id);
-      const coveredPct = score ? score.strongPct + score.usablePct : 0;
+      const coveredPct = score ? Math.round((score.usablePeople / score.people) * 100) : 0;
       const tierColor = colorForCoveragePct(coveredPct);
 
       const el = marker.getElement();
       const dotEl = el.querySelector('.brgy-dot') as HTMLElement | null;
       const pctEl = el.querySelector('.brgy-pct') as HTMLElement | null;
-      if (dotEl) dotEl.style.background = tierColor;
+      if (dotEl) {
+        dotEl.style.background = tierColor;
+        dotEl.style.display = score ? '' : 'none';
+      }
       if (pctEl) {
         pctEl.textContent = score ? `${coveredPct}%` : '';
         pctEl.style.display = score ? '' : 'none';
       }
     }
     declutterFnRef.current?.();
-  }, [mapLoaded, barangayScoresAfter, barangayScoresBefore, comparisonMode, appMode]);
+  }, [mapLoaded, populationServed, comparisonMode, appMode]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden">

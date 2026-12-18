@@ -11,8 +11,9 @@ export function ExportPanel() {
   const rfEnv = useSimStore((s) => s.rfEnv);
   const feedSettings = useSimStore((s) => s.feedSettings);
   const feedNetwork = useSimStore((s) => s.feedNetwork);
-  const scoresAfter = useSimStore((s) => s.barangayScoresAfter);
-  const scoresBefore = useSimStore((s) => s.barangayScoresBefore);
+  const served = useSimStore((s) => s.populationServed);
+  const scoresAfter = served?.scoresAfter ?? [];
+  const scoresBefore = served?.scoresBefore ?? [];
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);

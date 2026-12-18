@@ -16,8 +16,6 @@ import {
 import rfComputeWgsl from './shaders/rfCompute.wgsl?raw';
 import { RF_FALLBACK_FRAG_GLSL, RF_FALLBACK_VERT_GLSL } from './shaders/rfFallback.glsl';
 import type {
-  BarangayCoverageScore,
-  BarangayInfo,
   ProposedTower,
   RFEnvironmentConfig,
 } from '../types/rf';
@@ -995,72 +993,4 @@ export function sampleCoverageRsrp(
   const col = Math.min(cov.width - 1, Math.max(0, Math.round(u * (cov.width - 1))));
   const row = Math.min(cov.height - 1, Math.max(0, Math.round(v * (cov.height - 1))));
   return cov.rsrpGrid[row * cov.width + col];
-}
-
-/**
- * Compute per-barangay signal tier area percentages directly from the GPU RSRP raster
- * by sampling a polar disk inside each barangay's radius.
- */
-export function computeBarangayScores(
-  barangays: BarangayInfo[],
-  cov: CoverageResult | null
-): BarangayCoverageScore[] {
-  return barangays.map((b) => {
-    if (!cov) {
-      return {
-        barangay: b,
-        strongPct: 0,
-        usablePct: 0,
-        outdoorPct: 0,
-        deadPct: 100,
-        avgRsrpDbm: -160,
-        bestRsrpDbm: -160,
-      };
-    }
-
-    const dLatPerKm = 1 / 110.54;
-    const dLngPerKm = 1 / (111.32 * Math.cos((b.lat * Math.PI) / 180));
-    let strong = 0;
-    let usable = 0;
-    let outdoor = 0;
-    let dead = 0;
-    let sumRsrp = 0;
-    let bestRsrp = -160;
-    let count = 0;
-
-    // Sample center + 2 concentric rings (25 spatial points per barangay)
-    const samplePoint = (lng: number, lat: number) => {
-      const val = sampleCoverageRsrp(cov, lng, lat);
-      count++;
-      sumRsrp += Math.max(val, -140);
-      if (val > bestRsrp) bestRsrp = val;
-      if (val >= RSRP_TIERS.strongMin) strong++;
-      else if (val >= RSRP_TIERS.usableMin) usable++;
-      else if (val >= RSRP_TIERS.outdoorMin) outdoor++;
-      else dead++;
-    };
-
-    samplePoint(b.lng, b.lat);
-    for (const rFrac of [0.45, 0.85]) {
-      const ringCount = rFrac < 0.6 ? 8 : 16;
-      const rKm = b.radiusKm * rFrac;
-      for (let i = 0; i < ringCount; i++) {
-        const ang = (i / ringCount) * Math.PI * 2;
-        samplePoint(
-          b.lng + Math.cos(ang) * rKm * dLngPerKm,
-          b.lat + Math.sin(ang) * rKm * dLatPerKm
-        );
-      }
-    }
-
-    return {
-      barangay: b,
-      strongPct: Math.round((strong / count) * 100),
-      usablePct: Math.round((usable / count) * 100),
-      outdoorPct: Math.round((outdoor / count) * 100),
-      deadPct: Math.round((dead / count) * 100),
-      avgRsrpDbm: Math.round((sumRsrp / count) * 10) / 10,
-      bestRsrpDbm: Math.round(bestRsrp * 10) / 10,
-    };
-  });
 }

@@ -13,8 +13,7 @@ export function StoryBar() {
   const setStep = useSimStore((s) => s.setStoryStep);
   const network = useSimStore((s) => s.feedNetwork);
   const towers = useSimStore((s) => s.proposedTowers);
-  const after = useSimStore((s) => s.barangayScoresAfter);
-  const before = useSimStore((s) => s.barangayScoresBefore);
+  const served = useSimStore((s) => s.populationServed);
 
   const enabled = towers.filter((t) => t.enabled);
   // The most telling path: one that needed a relay, if there is one
@@ -45,9 +44,9 @@ export function StoryBar() {
     return () => window.removeEventListener('keydown', onKey);
   }, [presenting]);
 
-  if (!presenting) return null;
+  if (!presenting || !served) return null;
 
-  const sum = coverageSummary(after, before);
+  const sum = coverageSummary(served);
   const count = enabled.length;
   const feed = exampleId ? network?.feeds[exampleId] : undefined;
 

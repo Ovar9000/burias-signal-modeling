@@ -208,23 +208,55 @@ export interface BackhaulLinkAnalysis {
 export interface BarangayInfo {
   id: string;
   name: string;
-  municipality: 'San Pascual' | 'Claveria' | 'Offshore';
+  municipality: 'San Pascual' | 'Claveria';
+  /** Main settlement */
   lng: number;
   lat: number;
-  radiusKm: number;
-  populationEst: number;
-  coastal: boolean;
-  notes: string;
+  /** 2020 census */
+  people: number;
 }
 
+/** Share of a barangay's people at each signal level, where they live. */
 export interface BarangayCoverageScore {
   barangay: BarangayInfo;
+  /** People inside the mapped area; the rest of a barangay may lie past its southern edge */
+  people: number;
+  /** People with usable signal or better */
+  usablePeople: number;
   strongPct: number; // > -82 dBm
   usablePct: number; // -82..-100 dBm
   outdoorPct: number; // -100..-110 dBm
   deadPct: number; // < -110 dBm
   avgRsrpDbm: number;
   bestRsrpDbm: number;
+}
+
+/** The people one tower site serves. */
+export interface SiteService {
+  siteId: string;
+  name: string;
+  existing: boolean;
+  /** People whose strongest usable signal comes from this site, new towers included */
+  serves: number;
+  /** The same with only the towers already on air */
+  servesToday: number;
+  /** Of `serves`, people with no usable signal today */
+  newlyServed: number;
+  /** Of `serves`, people with strong signal */
+  strong: number;
+  /** Everyone with usable signal from this site, even if another site is stronger */
+  reach: number;
+  towers: { id: string; name: string; reach: number }[];
+  /** Barangays served, most people first */
+  places: { name: string; people: number }[];
+}
+
+export interface PopulationServed {
+  sites: SiteService[];
+  scoresBefore: BarangayCoverageScore[];
+  scoresAfter: BarangayCoverageScore[];
+  /** People living past the edge of the mapped area, not counted anywhere above */
+  outsidePeople: number;
 }
 
 export interface BenchmarkCheckResult {

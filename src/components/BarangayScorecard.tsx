@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { useSimStore } from '../store/useSimStore';
 import { coverageSummary } from '../ui/coverageSummary';
 import { colorForCoveragePct } from '../ui/signalLevels';
+import type { PopulationServed } from '../types/rf';
 
 /** Count from the previous figure to the new one, so a change is seen and not just swapped in. */
 function useCountTo(target: number): number {
@@ -31,20 +32,18 @@ function useCountTo(target: number): number {
 
 /** How many people have usable signal, overall and per barangay. */
 export function BarangayScorecard() {
-  const ready = useSimStore((s) => s.barangayScoresAfter.length > 0);
-  return ready ? <Scorecard /> : null;
+  const served = useSimStore((s) => s.populationServed);
+  return served ? <Scorecard served={served} /> : null;
 }
 
-function Scorecard() {
+function Scorecard({ served }: { served: PopulationServed }) {
   const [expanded, setExpanded] = useState(false);
-  const scoresAfter = useSimStore((s) => s.barangayScoresAfter);
-  const scoresBefore = useSimStore((s) => s.barangayScoresBefore);
   const comparisonMode = useSimStore((s) => s.comparisonMode);
   const flyToCoords = useSimStore((s) => s.flyToCoords);
   const headlineOnly = useSimStore((s) => s.backhaulOpen);
 
   const showToday = comparisonMode === 'before';
-  const sum = coverageSummary(scoresAfter, scoresBefore);
+  const sum = coverageSummary(served);
   const shownPct = useCountTo(showToday ? sum.before : sum.after);
 
   const rows = [...sum.rows].sort((x, y) =>
@@ -111,7 +110,7 @@ function Scorecard() {
                   style={{ backgroundColor: colorForCoveragePct(showToday ? before : after) }}
                 />
                 <span className="flex-1 text-[13px] text-[var(--ink-primary)] truncate">
-                  {barangay.name.replace(' (Poblacion)', '')}
+                  {barangay.name}
                 </span>
                 {!showToday && g > 0 && <span className="text-[12px] text-[var(--ink-muted)]">{before}%</span>}
                 <span

@@ -1,29 +1,26 @@
-import type { BarangayCoverageScore } from '../types/rf';
+import type { BarangayCoverageScore, PopulationServed } from '../types/rf';
 
-const usable = (s: BarangayCoverageScore | undefined) => (s ? s.strongPct + s.usablePct : 0);
+const pct = (n: number, of: number) => (of > 0 ? Math.round((n / of) * 100) : 0);
+const usable = (s: BarangayCoverageScore | undefined) => (s ? pct(s.usablePeople, s.people) : 0);
 
 /** Share of people in San Pascual with usable (OK or Strong) signal, today and with the new towers. */
-export function coverageSummary(after: BarangayCoverageScore[], before: BarangayCoverageScore[]) {
-  const beforeById = new Map(before.map((s) => [s.barangay.id, s]));
-  const rows = after.map((a) => {
+export function coverageSummary({ scoresAfter, scoresBefore }: PopulationServed) {
+  const beforeById = new Map(scoresBefore.map((s) => [s.barangay.id, s]));
+  const rows = scoresAfter.map((a) => {
     const was = usable(beforeById.get(a.barangay.id));
     const now = usable(a);
     return { barangay: a.barangay, before: was, after: now, gain: now - was };
   });
-  let people = 0;
-  let coveredAfter = 0;
-  let coveredBefore = 0;
-  for (const r of rows) {
-    if (r.barangay.municipality !== 'San Pascual') continue;
-    people += r.barangay.populationEst;
-    coveredAfter += (r.barangay.populationEst * r.after) / 100;
-    coveredBefore += (r.barangay.populationEst * r.before) / 100;
-  }
-  const pct = (n: number) => (people > 0 ? Math.round((n / people) * 100) : 0);
+  const total = (scores: BarangayCoverageScore[], key: 'people' | 'usablePeople') =>
+    scores.reduce((n, s) => (s.barangay.municipality === 'San Pascual' ? n + s[key] : n), 0);
+  const people = total(scoresAfter, 'people');
+  const peopleAfter = total(scoresAfter, 'usablePeople');
+  const peopleBefore = total(scoresBefore, 'usablePeople');
   return {
     rows,
-    after: pct(coveredAfter),
-    before: pct(coveredBefore),
+    after: pct(peopleAfter, people),
+    before: pct(peopleBefore, people),
+    peopleGained: peopleAfter - peopleBefore,
     improved: rows.filter((r) => r.gain > 0).length,
   };
 }

@@ -42,8 +42,8 @@ describe('GPU Showcase End-to-End Quality & Performance Gate', () => {
         expect(report.idleAnimation.idleLayoutDelta).toBe(0);
         expect(report.idleAnimation.animationMotion.movingPixels).toBeGreaterThan(50);
 
-        expect(report.interactive.scorecardAfter.hero).toBe('15%');
-        expect(report.interactive.scorecardBefore.hero).toBe('12%');
+        expect(report.interactive.scorecardAfter.hero).toBe('10%');
+        expect(report.interactive.scorecardBefore.hero).toBe('7%');
         expect(report.interactive.interactions.themeToggleMs.median).toBeLessThan(120);
         expect(report.interactive.interactions.beforeSwitchMs).toBeLessThan(200);
         expect(report.interactive.interactions.splitSwitchMs).toBeLessThan(200);

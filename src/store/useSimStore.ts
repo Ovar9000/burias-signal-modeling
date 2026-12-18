@@ -12,11 +12,11 @@ import type { DemGrid } from '../rf/demLoader';
 import type { CoverageResult, SolverBackend } from '../rf/gpuSolver';
 import type {
   AppMode,
-  BarangayCoverageScore,
   CarrierName,
   ExistingTowerFeature,
   FeedNetwork,
   FeedSettings,
+  PopulationServed,
   ProposedTower,
   RadioTech,
   RFEnvironmentConfig,
@@ -85,8 +85,8 @@ export interface SimState {
   lastComputeMs: number;
   afterCoverage: CoverageResult | null;
   beforeCoverage: CoverageResult | null;
-  barangayScoresAfter: BarangayCoverageScore[];
-  barangayScoresBefore: BarangayCoverageScore[];
+  /** Who each tower serves, and the signal where people live in each barangay */
+  populationServed: PopulationServed | null;
   cursorTelemetry: CursorTelemetry | null;
 
   // Proposed towers
@@ -141,8 +141,7 @@ export interface SimState {
   setCoverageResults: (params: {
     after: CoverageResult;
     before?: CoverageResult;
-    scoresAfter: BarangayCoverageScore[];
-    scoresBefore?: BarangayCoverageScore[];
+    served: PopulationServed;
   }) => void;
   setSolving: (solving: boolean) => void;
   setCursorTelemetry: (telemetry: CursorTelemetry | null) => void;
@@ -274,8 +273,7 @@ export const useSimStore = create<SimState>((set, get) => ({
   lastComputeMs: 0,
   afterCoverage: null,
   beforeCoverage: null,
-  barangayScoresAfter: [],
-  barangayScoresBefore: [],
+  populationServed: null,
   cursorTelemetry: null,
 
   proposedTowers: INITIAL_TOWERS,
@@ -398,14 +396,13 @@ export const useSimStore = create<SimState>((set, get) => ({
 
   setDemGrid: (grid) => set({ demGrid: grid, demStatus: 'ready' }),
   setDemStatus: (status) => set({ demStatus: status }),
-  setCoverageResults: ({ after, before, scoresAfter, scoresBefore }) =>
+  setCoverageResults: ({ after, before, served }) =>
     set((s) => ({
       solverBackend: after.backend,
       lastComputeMs: Math.round(after.computeMs * 10) / 10,
       afterCoverage: after,
       beforeCoverage: before ?? s.beforeCoverage,
-      barangayScoresAfter: scoresAfter,
-      barangayScoresBefore: scoresBefore ?? s.barangayScoresBefore,
+      populationServed: served,
       isSolving: false,
     })),
   setSolving: (solving) => set({ isSolving: solving }),

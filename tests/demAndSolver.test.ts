@@ -1,13 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { BURIAS_BARANGAYS } from '../src/data/barangays';
 import { createStandardSiteSectors, STANDARD_SITE } from '../src/data/presets';
 import { DEFAULT_K_FACTOR } from '../src/rf/constants';
 import { decodeBdemBuffer, sampleDemElevation, type DemGrid } from '../src/rf/demLoader';
 import {
   combineCoverageResults,
-  computeBarangayScores,
   GpuRfSolver,
 } from '../src/rf/gpuSolver';
 import type { ProposedTower, RFEnvironmentConfig } from '../src/types/rf';
@@ -167,13 +165,6 @@ describe('Pre-baked DEM Binaries, Contours & Incremental RF Solver Parity', () =
         if (diff > maxDiff) maxDiff = diff;
       }
       expect(maxDiff).toBeLessThan(0.001);
-
-      const scores = computeBarangayScores(BURIAS_BARANGAYS.slice(0, 4), merged);
-      for (const s of scores) {
-        const total = s.strongPct + s.usablePct + s.outdoorPct + s.deadPct;
-        expect(total).toBeGreaterThanOrEqual(98);
-        expect(total).toBeLessThanOrEqual(102);
-      }
     }
   });
 });
