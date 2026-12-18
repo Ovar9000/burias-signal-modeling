@@ -2,9 +2,8 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, Check } from 'lucide-react';
 
 /**
- * Full-width Precision Instrument Slider:
- * Clean label on left, editable IBM Plex Mono readout on right,
- * tactile bar thumb and Signal Brass progress track.
+ * Full-width slider:
+ * Label on the left, editable value on the right.
  */
 export function HairlineSlider(props: {
   label: string;
@@ -69,7 +68,7 @@ export function HairlineSlider(props: {
                 if (e.key === 'Escape') setEditing(false);
               }}
               aria-label={`${label} numeric input`}
-              className="w-16 text-right font-mono-num text-[12px] px-1 py-0 rounded-[2px] bg-[var(--glass-surface-hover)] border border-[var(--accent-brass)] text-[var(--ink-primary)] focus:outline-none"
+              className="w-16 text-right font-mono-num text-[12px] px-1 py-0 rounded-[7px] bg-[var(--glass-surface-hover)] border border-[var(--accent-brass)] text-[var(--ink-primary)] focus:outline-none"
             />
           ) : (
             <button
@@ -79,7 +78,7 @@ export function HairlineSlider(props: {
                 setEditing(true);
               }}
               title="Click to type exact value"
-              className="font-mono-num text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] px-1 py-0.5 -mr-1 rounded-[2px] spatial-transition cursor-text"
+              className="font-mono-num text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] px-1 py-0.5 -mr-1 rounded-[7px] spatial-transition cursor-text"
             >
               {value.toFixed(decimals)}
               {unit ? ` ${unit}` : ''}
@@ -104,7 +103,7 @@ export function HairlineSlider(props: {
 }
 
 /**
- * Architectural Segmented Switch (crisp beveled track with Signal Brass active cell).
+ * Segmented switch. The chosen cell is raised, not colored: brass is kept for actions.
  */
 export function SegmentedControl<T extends string>(props: {
   options: ReadonlyArray<{ value: T; label: string; kbd?: string }>;
@@ -121,7 +120,7 @@ export function SegmentedControl<T extends string>(props: {
     <div
       role="group"
       aria-label={ariaLabel}
-      className={`inline-flex items-center rounded-[2px] bg-[var(--glass-surface)] border border-[var(--glass-border)] p-0.5 gap-0.5 ${
+      className={`inline-flex items-center rounded-[9px] bg-[var(--glass-surface)] p-[3px] gap-0.5 ${
         fullWidth ? 'w-full' : ''
       }`}
     >
@@ -135,16 +134,16 @@ export function SegmentedControl<T extends string>(props: {
             onClick={() => onChange(opt.value)}
             className={`${pad} ${
               fullWidth ? 'flex-1 justify-center' : ''
-            } inline-flex items-center gap-1.5 rounded-[2px] font-medium whitespace-nowrap cursor-pointer spatial-transition ${
+            } inline-flex items-center gap-1.5 rounded-[7px] font-medium whitespace-nowrap cursor-pointer spatial-transition ${
               active
-                ? 'bg-[var(--active-bg)] text-[var(--active-fg)]'
+                ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] shadow-[var(--seg-active-shadow)]'
                 : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)]'
             }`}
           >
             <span>{opt.label}</span>
             {opt.kbd && (
               <kbd
-                className={`font-mono-num text-[10px] px-1 rounded-[2px] ${
+                className={`font-mono-num text-[10px] px-1 rounded-[7px] ${
                   active
                     ? 'bg-black/15 text-[var(--active-fg)]'
                     : 'bg-[var(--glass-surface-hover)] text-[var(--ink-muted)]'
@@ -161,7 +160,7 @@ export function SegmentedControl<T extends string>(props: {
 }
 
 /**
- * Architectural Popover Selector (replaces raw HTML <select>).
+ * Popover selector (replaces raw HTML <select>).
  */
 export function GlassSelect<T extends string>(props: {
   label?: string;
@@ -203,7 +202,7 @@ export function GlassSelect<T extends string>(props: {
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[2px] bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] border border-[var(--glass-border)] text-[12.5px] text-[var(--ink-primary)] cursor-pointer spatial-transition"
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] border border-[var(--glass-border)] text-[12.5px] text-[var(--ink-primary)] cursor-pointer spatial-transition"
       >
         <span className="truncate font-medium">{selected?.label ?? placeholder}</span>
         <ChevronDown
@@ -216,7 +215,7 @@ export function GlassSelect<T extends string>(props: {
       {open && (
         <div
           role="listbox"
-          className={`absolute z-50 mt-1 min-w-full w-max max-w-[290px] max-h-56 overflow-y-auto rf-scroll instrument-surface-strong instrument-panel p-1 space-y-0.5 ${
+          className={`absolute z-50 mt-1 min-w-full w-max max-w-[290px] max-h-56 overflow-y-auto rf-scroll instrument-surface-strong p-1 space-y-0.5 ${
             align === 'right' ? 'right-0' : 'left-0'
           }`}
         >
@@ -232,7 +231,7 @@ export function GlassSelect<T extends string>(props: {
                   onChange(opt.value);
                   setOpen(false);
                 }}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[2px] text-left text-[12px] cursor-pointer spatial-transition ${
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] text-left text-[12px] cursor-pointer spatial-transition ${
                   isSel
                     ? 'bg-[var(--active-soft-bg)] text-[var(--ink-primary)] font-medium'
                     : 'text-[var(--ink-secondary)] hover:bg-[var(--glass-surface-hover)] hover:text-[var(--ink-primary)]'
@@ -256,7 +255,7 @@ export function GlassSelect<T extends string>(props: {
   );
 }
 
-/** Tactile Rocker Toggle Row */
+/** Toggle row */
 export function ToggleRow(props: {
   label: string;
   checked: boolean;

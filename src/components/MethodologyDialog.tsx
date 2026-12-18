@@ -135,7 +135,7 @@ export function MethodologyDialog() {
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] text-[11.5px] font-medium text-[var(--ink-primary)] border border-[var(--glass-border)] cursor-pointer spatial-transition"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] text-[11.5px] font-medium text-[var(--ink-primary)] border border-[var(--glass-border)] cursor-pointer spatial-transition"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print Appendix</span>
@@ -144,7 +144,7 @@ export function MethodologyDialog() {
             type="button"
             onClick={() => dialogRef.current?.close()}
             aria-label="Close methodology dialog"
-            className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+            className="p-1.5 rounded-[7px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -158,7 +158,7 @@ export function MethodologyDialog() {
             1. System Architecture &amp; Data Provenance
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="p-3.5 rounded-xl bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
+            <div className="p-3.5 rounded-[10px] bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
               <div className="font-medium text-[var(--ink-primary)]">Digital Elevation Model (DEM)</div>
               <p>
                 AWS Open Data Mapzen Terrarium tiles (SRTM 30 m / Copernicus bare-earth composite), decoded via{' '}
@@ -171,7 +171,7 @@ export function MethodologyDialog() {
               </p>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
+            <div className="p-3.5 rounded-[10px] bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
               <div className="font-medium text-[var(--ink-primary)]">300 km Cell Towers (MCC 515) &amp; GPU Engine</div>
               <p>
                 Active solver:{' '}
@@ -191,7 +191,7 @@ export function MethodologyDialog() {
           <h2 className="text-[13px] font-semibold text-[var(--ink-primary)]">
             2. Formula-to-Code Traceability Matrix
           </h2>
-          <div className="overflow-x-auto rounded-xl border border-[var(--glass-border)]">
+          <div className="overflow-x-auto rounded-[10px] border border-[var(--glass-border)]">
             <table className="w-full text-left border-collapse text-[11px]">
               <thead className="bg-[var(--glass-surface)] text-[var(--ink-muted)] border-b border-[var(--glass-border)]">
                 <tr>
@@ -221,7 +221,7 @@ export function MethodologyDialog() {
               3. Automated Golden Benchmark Verification
             </h2>
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-medium border ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[7px] text-[11px] font-medium border ${
                 allPassed
                   ? 'bg-emerald-500/12 text-emerald-400 border-emerald-500/30'
                   : 'bg-rose-500/12 text-rose-400 border-rose-500/30'
@@ -239,7 +239,7 @@ export function MethodologyDialog() {
             </span>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-[var(--glass-border)]">
+          <div className="overflow-x-auto rounded-[10px] border border-[var(--glass-border)]">
             <table className="w-full text-left border-collapse text-[11px]">
               <thead className="bg-[var(--glass-surface)] text-[var(--ink-muted)] border-b border-[var(--glass-border)]">
                 <tr>
@@ -275,7 +275,7 @@ export function MethodologyDialog() {
           <h2 className="text-[13px] font-semibold text-[var(--ink-primary)]">
             4. External Cross-Validation Protocol (Site Alpha)
           </h2>
-          <div className="overflow-x-auto rounded-xl border border-[var(--glass-border)]">
+          <div className="overflow-x-auto rounded-[10px] border border-[var(--glass-border)]">
             <table className="w-full text-left border-collapse text-[11px]">
               <thead className="bg-[var(--glass-surface)] text-[var(--ink-muted)] border-b border-[var(--glass-border)]">
                 <tr>
@@ -318,7 +318,7 @@ export function MethodologyDialog() {
             5. Known Simplifications &amp; Field-Survey Checklist
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="p-3.5 rounded-xl bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
+            <div className="p-3.5 rounded-[10px] bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
               <div className="font-medium text-[var(--ink-primary)]">Model Limitations</div>
               <ul className="list-disc pl-4 space-y-1">
                 <li>Live co-channel interference &amp; 5.8 GHz unlicensed noise floor.</li>
@@ -328,7 +328,7 @@ export function MethodologyDialog() {
                 <li>Building hollow-block / GI-roof indoor penetration losses.</li>
               </ul>
             </div>
-            <div className="p-3.5 rounded-xl bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
+            <div className="p-3.5 rounded-[10px] bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
               <div className="font-medium text-[var(--ink-primary)]">Mandatory Field Survey</div>
               <ul className="list-disc pl-4 space-y-1">
                 <li>Drone LOS check at planned dish AGL over coconut canopy toward Balatan.</li>

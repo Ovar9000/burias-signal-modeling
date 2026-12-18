@@ -980,7 +980,6 @@ export function MapViewport() {
       const meta = document.createElement('div');
       meta.style.color = '#94a3b8';
       meta.style.marginTop = '4px';
-      meta.style.fontFamily = '"IBM Plex Mono", monospace';
       meta.style.fontSize = '11px';
       meta.textContent = `${coords[1].toFixed(4)}° N, ${coords[0].toFixed(4)}° E · ${String(p.distanceKm ?? '?')} km from San Pascual`;
 
@@ -1947,13 +1946,13 @@ export function MapViewport() {
       {comparisonMode === 'split' && (
         <div className="pointer-events-none absolute inset-0 z-20">
           <div
-            className="absolute top-0 bottom-0 w-px bg-[var(--accent-brass)] shadow-[0_0_16px_rgba(240,190,86,0.5)]"
+            className="absolute top-0 bottom-0 w-px bg-white/85"
             style={{ left: `${splitPercent}%` }}
           >
-            <div className="absolute top-[74px] right-3 instrument-surface px-2.5 py-1 text-[12px] font-medium whitespace-nowrap">
+            <div className="absolute top-[74px] right-3 rounded-full instrument-surface px-2.5 py-1 text-[12px] font-medium whitespace-nowrap">
               Today
             </div>
-            <div className="absolute top-[74px] left-3 instrument-surface px-2.5 py-1 text-[12px] font-medium whitespace-nowrap flex items-center gap-1.5">
+            <div className="absolute top-[74px] left-3 rounded-full instrument-surface px-2.5 py-1 text-[12px] font-medium whitespace-nowrap flex items-center gap-1.5">
               <span>With new towers</span>
             </div>
             <div className="pointer-events-auto absolute top-1/2 -translate-y-1/2 -translate-x-1/2 flex items-center gap-2 instrument-surface-strong px-3 py-1.5 text-[12px] font-medium select-none">

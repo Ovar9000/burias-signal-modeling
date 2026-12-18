@@ -5,80 +5,92 @@
   color-scheme: dark;
   --ease-spatial: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Maritime Basalt & Signal Brass Field-Instrument Palette */
-  --canvas-bg: #071018;
-  --glass-bg: rgba(9, 20, 30, 0.88);
-  --glass-bg-strong: rgba(8, 17, 26, 0.95);
-  --glass-surface: rgba(132, 190, 218, 0.06);
-  --glass-surface-hover: rgba(132, 190, 218, 0.12);
-  --glass-border: rgba(132, 190, 218, 0.17);
-  --glass-border-strong: rgba(132, 190, 218, 0.30);
-  --glass-highlight: inset 0 1px 0 rgba(206, 234, 248, 0.08);
-  --glass-shadow: 0 14px 36px rgba(2, 7, 12, 0.62), 0 2px 6px rgba(2, 7, 12, 0.45);
+  /* Night chart: blue-black water, pale ink, and one light source (the beams) */
+  --canvas-bg: #08131c;
+  --glass-bg: rgba(11, 25, 36, 0.93);
+  --glass-bg-strong: rgba(12, 27, 39, 0.97);
+  --glass-surface: rgba(150, 196, 220, 0.07);
+  --glass-surface-hover: rgba(150, 196, 220, 0.13);
+  --glass-border: rgba(150, 196, 220, 0.13);
+  --glass-border-strong: rgba(150, 196, 220, 0.24);
+  --glass-shadow: 0 18px 44px rgba(1, 6, 11, 0.5), 0 2px 6px rgba(1, 6, 11, 0.35);
 
-  --ink-primary: #eef4f7;
-  --ink-secondary: #98b1c2;
-  --ink-muted: #658094;
+  --ink-primary: #eef5f8;
+  --ink-secondary: #a9bfcd;
+  --ink-muted: #7f99aa;
 
-  /* Signature Tactile Signal Brass Active Accent */
+  /* Brass marks the one thing to press and the one thing selected, nothing else */
   --accent-brass: #ecc058;
-  --accent-brass-soft: rgba(236, 192, 88, 0.15);
+  --accent-brass-soft: rgba(236, 192, 88, 0.16);
   --active-bg: #ecc058;
-  --active-fg: #08121b;
-  --active-soft-bg: rgba(236, 192, 88, 0.16);
-  --active-soft-fg: #f7da8c;
-  --track-bg: rgba(132, 190, 218, 0.22);
-  --track-fill: #ecc058;
-  --thumb-bg: #f6d57f;
-  --thumb-ring: #071018;
+  --active-fg: #10202c;
+  --active-soft-bg: rgba(150, 196, 220, 0.18);
+  --active-soft-fg: #eef5f8;
+  --seg-active-bg: rgba(172, 212, 234, 0.2);
+  --seg-active-shadow: 0 1px 3px rgba(1, 6, 11, 0.45);
+  --track-bg: rgba(150, 196, 220, 0.2);
+  --track-fill: #a9c9da;
+  --thumb-bg: #eef5f8;
+  --thumb-ring: #0c1b27;
 
-  /* Familiar Traffic-Light Signal Palette (matches SIGNAL_LEVEL_COLORS in src/rf/gpuSolver.ts) */
+  /* Traffic-light signal palette (matches SIGNAL_LEVEL_COLORS in src/rf/gpuSolver.ts) */
   --rf-strong: #2ec476;
   --rf-usable: #ecc23a;
   --rf-outdoor: #eb7a30;
   --rf-dead: #c63a42;
+  --gain-ink: #55d896;
 
-  /* Futuristic Spire & Hologram Accent (Pelagic Ice-Cyan) */
-  --tower-accent: #38d9f5;
+  /* Dish beams (matches COLORS in src/map/feedLinks.ts) */
+  --tower-accent: #58dcf2;
+  --beam-clear: #58dcf2;
+  --beam-marginal: #f0be56;
+  --beam-blocked: #f2616b;
+  --chart-land: #5d7a5c;
+  --chart-sea: #1d5673;
 
-  --scrollbar-track: transparent;
-  --scrollbar-thumb: rgba(132, 190, 218, 0.24);
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  --scrollbar-thumb: rgba(150, 196, 220, 0.24);
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  /* Sunlit Nautical Survey Vellum Palette (high legibility for meetings & projectors) */
-  --canvas-bg: #d5e2ea;
-  --glass-bg: rgba(248, 245, 237, 0.92);
-  --glass-bg-strong: rgba(252, 250, 244, 0.97);
-  --glass-surface: rgba(16, 32, 46, 0.05);
-  --glass-surface-hover: rgba(16, 32, 46, 0.095);
-  --glass-border: rgba(16, 32, 46, 0.15);
-  --glass-border-strong: rgba(16, 32, 46, 0.28);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --glass-shadow: 0 12px 30px rgba(14, 30, 44, 0.14), 0 1px 3px rgba(14, 30, 44, 0.08);
+  /* Day chart: for projectors and bright rooms */
+  --canvas-bg: #d3e1ea;
+  --glass-bg: rgba(250, 252, 253, 0.95);
+  --glass-bg-strong: rgba(252, 253, 254, 0.985);
+  --glass-surface: rgba(18, 48, 70, 0.055);
+  --glass-surface-hover: rgba(18, 48, 70, 0.1);
+  --glass-border: rgba(18, 48, 70, 0.12);
+  --glass-border-strong: rgba(18, 48, 70, 0.24);
+  --glass-shadow: 0 16px 38px rgba(14, 38, 56, 0.17), 0 1px 4px rgba(14, 38, 56, 0.1);
 
-  --ink-primary: #10202e;
-  --ink-secondary: #41586a;
-  --ink-muted: #647b8c;
+  --ink-primary: #0e2433;
+  --ink-secondary: #3c5568;
+  --ink-muted: #587083;
 
-  --accent-brass: #b45309;
-  --accent-brass-soft: rgba(180, 83, 9, 0.12);
-  --active-bg: #10202e;
-  --active-fg: #f8f5ed;
-  --active-soft-bg: rgba(180, 83, 9, 0.12);
-  --active-soft-fg: #92400e;
-  --track-bg: rgba(16, 32, 46, 0.18);
-  --track-fill: #b45309;
-  --thumb-bg: #10202e;
-  --thumb-ring: #f8f5ed;
+  --accent-brass: #a85b08;
+  --accent-brass-soft: rgba(168, 91, 8, 0.12);
+  --active-bg: #0e2433;
+  --active-fg: #f6fafc;
+  --active-soft-bg: rgba(18, 48, 70, 0.12);
+  --active-soft-fg: #0e2433;
+  --seg-active-bg: #ffffff;
+  --seg-active-shadow: 0 1px 3px rgba(14, 38, 56, 0.24);
+  --track-bg: rgba(18, 48, 70, 0.17);
+  --track-fill: #3c5568;
+  --thumb-bg: #0e2433;
+  --thumb-ring: #ffffff;
+  --gain-ink: #12824a;
 
-  --tower-accent: #0284c7;
+  --tower-accent: #0369a1;
+  --beam-clear: #0369a1;
+  --beam-marginal: #b45309;
+  --beam-blocked: #be123c;
+  --chart-land: #8aa883;
+  --chart-sea: #9cc7de;
 
-  --scrollbar-track: transparent;
-  --scrollbar-thumb: rgba(16, 32, 46, 0.22);
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  --scrollbar-thumb: rgba(18, 48, 70, 0.22);
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 html,
@@ -91,13 +103,23 @@ body,
   overflow: hidden;
   background-color: var(--canvas-bg);
   color: var(--ink-primary);
-  font-family: "Space Grotesk", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font-family: "Archivo", "Segoe UI", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
+/* Names and headline figures are set wide, like lettering on a nautical chart */
+.chart-title {
+  font-stretch: 114%;
+  letter-spacing: -0.012em;
+}
+
 .font-mono-num {
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
+}
+
+:where(button, input, [role="button"]):focus-visible {
+  outline: 2px solid var(--tower-accent);
+  outline-offset: 2px;
 }
 
 .tabular-nums {
@@ -108,36 +130,36 @@ body,
    (fixed, absolute) on the same element still win over position: relative. */
 @layer components {
   .instrument-surface,
-  .spatial-glass {
+  .instrument-surface-strong {
     position: relative;
     background: var(--glass-bg);
-    backdrop-filter: blur(14px) saturate(120%);
-    -webkit-backdrop-filter: blur(14px) saturate(120%);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     border: 1px solid var(--glass-border);
-    border-radius: 3px;
-    box-shadow: var(--glass-shadow), var(--glass-highlight);
+    border-radius: 12px;
+    box-shadow: var(--glass-shadow);
     color: var(--ink-primary);
   }
 
-  .instrument-surface-strong,
-  .spatial-glass-strong {
-    position: relative;
+  .instrument-surface-strong {
     background: var(--glass-bg-strong);
-    backdrop-filter: blur(18px) saturate(125%);
-    -webkit-backdrop-filter: blur(18px) saturate(125%);
-    border: 1px solid var(--glass-border-strong);
-    border-radius: 3px;
-    box-shadow: var(--glass-shadow), var(--glass-highlight);
-    color: var(--ink-primary);
+    border-color: var(--glass-border-strong);
   }
+}
 
-  /* Subtle top-edge instrument hairline accent on major floating cards */
-  .instrument-panel {
-    border-top: 2px solid var(--accent-brass);
-  }
+/* Panels settle in from the edge they belong to */
+.panel-enter {
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity 260ms var(--ease-spatial),
+    translate 320ms var(--ease-spatial);
+}
 
-  .instrument-panel-cyan {
-    border-top: 2px solid var(--tower-accent);
+@starting-style {
+  .panel-enter {
+    opacity: 0;
+    translate: var(--enter-x, 0) var(--enter-y, 0);
   }
 }
 
@@ -147,7 +169,7 @@ body,
   transition-timing-function: var(--ease-spatial);
 }
 
-/* Tactile Precision Instrument Range Slider (Vertical Bar Thumb) */
+/* Range slider */
 input[type="range"].hairline-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -164,7 +186,7 @@ input[type="range"].hairline-slider:focus-visible {
 
 input[type="range"].hairline-slider::-webkit-slider-runnable-track {
   height: 3px;
-  border-radius: 1px;
+  border-radius: 999px;
   background: linear-gradient(
     to right,
     var(--track-fill) 0%,
@@ -177,12 +199,12 @@ input[type="range"].hairline-slider::-webkit-slider-runnable-track {
 input[type="range"].hairline-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 9px;
-  height: 15px;
-  border-radius: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
   background: var(--thumb-bg);
-  border: 1.5px solid var(--thumb-ring);
-  margin-top: -6px;
+  border: 2px solid var(--thumb-ring);
+  margin-top: -5.5px;
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
   transition: transform 160ms var(--ease-spatial), background-color 160ms var(--ease-spatial);
 }
@@ -194,40 +216,38 @@ input[type="range"].hairline-slider:focus-visible::-webkit-slider-thumb {
 
 input[type="range"].hairline-slider::-moz-range-track {
   height: 3px;
-  border-radius: 1px;
+  border-radius: 999px;
   background: var(--track-bg);
 }
 
 input[type="range"].hairline-slider::-moz-range-progress {
   height: 3px;
-  border-radius: 1px;
+  border-radius: 999px;
   background: var(--track-fill);
 }
 
 input[type="range"].hairline-slider::-moz-range-thumb {
-  width: 9px;
-  height: 15px;
-  border-radius: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
   background: var(--thumb-bg);
   border: 1.5px solid var(--thumb-ring);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
 }
 
-/* Tactile Architectural Rocker Switch */
+/* Switch */
 .spatial-switch {
   position: relative;
-  width: 30px;
-  height: 16px;
-  border-radius: 2px;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
   background: var(--track-bg);
-  border: 1px solid var(--glass-border-strong);
-  transition: background-color 180ms var(--ease-spatial), border-color 180ms var(--ease-spatial);
+  transition: background-color 180ms var(--ease-spatial);
   flex-shrink: 0;
 }
 
 .spatial-switch[data-checked="true"] {
-  background: var(--accent-brass);
-  border-color: var(--accent-brass);
+  background: var(--tower-accent);
 }
 
 .spatial-switch::after {
@@ -235,16 +255,16 @@ input[type="range"].hairline-slider::-moz-range-thumb {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 10px;
-  height: 10px;
-  border-radius: 1px;
-  background: var(--ink-primary);
-  transition: transform 180ms var(--ease-spatial), background-color 180ms var(--ease-spatial);
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(1, 6, 11, 0.4);
+  transition: transform 200ms var(--ease-spatial);
 }
 
 .spatial-switch[data-checked="true"]::after {
   transform: translateX(14px);
-  background: var(--active-fg);
 }
 
 /* Native <dialog> Top-Layer Modals */
@@ -255,8 +275,7 @@ dialog.rf-modal {
   margin: auto;
   padding: 0;
   border: 1px solid var(--glass-border-strong);
-  border-top: 2px solid var(--accent-brass);
-  border-radius: 3px;
+  border-radius: 14px;
   background: var(--glass-bg-strong);
   backdrop-filter: blur(22px) saturate(125%);
   -webkit-backdrop-filter: blur(22px) saturate(125%);
@@ -295,11 +314,15 @@ dialog.rf-modal::backdrop {
   }
   .rf-scroll::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
-    border-radius: 1px;
+    border-radius: 999px;
   }
 }
 
-/* Architectural Telemetry Tower Pins */
+/* Map pins. MapLibre sets its own font on the map, so labels have to take the page's back. */
+.maplibregl-map {
+  font-family: inherit !important;
+}
+
 .spatial-pin-tower {
   display: flex;
   flex-direction: column;
@@ -316,44 +339,42 @@ dialog.rf-modal::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 10px 4px 8px;
-  border-radius: 2px;
+  padding: 5px 11px 5px 9px;
+  border-radius: 999px;
   background: var(--glass-bg-strong);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--glass-border-strong);
-  border-left: 3px solid var(--tower-accent);
-  box-shadow: 0 8px 22px rgba(2, 7, 12, 0.55);
+  box-shadow: 0 6px 18px rgba(1, 6, 11, 0.42);
   color: var(--ink-primary);
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
-  transition: transform 160ms var(--ease-spatial), border-color 160ms var(--ease-spatial), box-shadow 160ms var(--ease-spatial);
+  transition: transform 160ms var(--ease-spatial), border-color 160ms var(--ease-spatial);
+}
+
+.spatial-pin-callout:hover {
+  border-color: var(--tower-accent);
 }
 
 .spatial-pin-callout[data-selected="true"] {
   border-color: var(--accent-brass);
-  border-left-color: var(--accent-brass);
-  box-shadow: 0 0 0 1px rgba(236, 192, 88, 0.35), 0 10px 26px rgba(2, 7, 12, 0.65);
 }
 
 .spatial-pin-leader {
-  width: 1px;
-  height: 18px;
-  background: linear-gradient(to bottom, var(--tower-accent), rgba(56, 217, 245, 0.25));
+  width: 1.5px;
+  height: 20px;
+  background: linear-gradient(to bottom, var(--glass-border-strong), var(--tower-accent));
 }
 
 .spatial-pin-anchor {
-  width: 8px;
-  height: 8px;
-  border-radius: 1px;
-  transform: rotate(45deg);
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
   background: var(--tower-accent);
-  border: 1.5px solid var(--canvas-bg);
-  box-shadow: 0 0 8px rgba(56, 217, 245, 0.65);
+  border: 2px solid var(--canvas-bg);
 }
 
-/* Crisp Cartographic Barangay Plates */
+/* Barangay names sit lighter than towers: text first, no box until hovered */
 .spatial-pin-brgy {
   display: flex;
   flex-direction: column;
@@ -362,30 +383,25 @@ dialog.rf-modal::backdrop {
   border: none;
   padding: 0;
   cursor: pointer;
-  transition: opacity 180ms var(--ease-spatial), transform 180ms var(--ease-spatial);
-}
-
-.spatial-pin-brgy:hover .spatial-brgy-pill {
-  border-color: var(--accent-brass);
-  transform: translateY(-1px);
+  transition: opacity 180ms var(--ease-spatial);
 }
 
 .spatial-brgy-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2.5px 7px;
-  border-radius: 2px;
-  background: var(--glass-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid var(--glass-border);
+  padding: 2.5px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--glass-bg) 82%, transparent);
   color: var(--ink-primary);
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.25;
   white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(2, 7, 12, 0.38);
-  transition: border-color 160ms var(--ease-spatial), transform 160ms var(--ease-spatial);
+  transition: background-color 160ms var(--ease-spatial);
+}
+
+.spatial-pin-brgy:hover .spatial-brgy-pill {
+  background: var(--glass-bg-strong);
 }
 
 .spatial-brgy-leader {
@@ -394,17 +410,47 @@ dialog.rf-modal::backdrop {
   background: var(--glass-border-strong);
 }
 
+/* Where the signal comes from: mainland hills, relays, and hills that block a beam */
+.feed-pin {
+  --pin-color: var(--beam-clear);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 10px 5px;
+  border-radius: 8px;
+  background: var(--glass-bg-strong);
+  border: 1px solid color-mix(in srgb, var(--pin-color) 55%, transparent);
+  box-shadow: 0 6px 18px rgba(1, 6, 11, 0.36);
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.feed-pin[data-kind="blocked"] {
+  --pin-color: var(--beam-blocked);
+}
+
+.feed-pin-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.feed-pin-note {
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
 /* MapLibre Controls & Popup Override */
 .maplibregl-popup-content {
   background: var(--glass-bg-strong) !important;
   backdrop-filter: blur(16px) !important;
   color: var(--ink-primary) !important;
   border: 1px solid var(--glass-border-strong) !important;
-  border-top: 2px solid var(--accent-brass) !important;
-  border-radius: 3px !important;
+  border-radius: 10px !important;
   padding: 10px 12px !important;
   box-shadow: var(--glass-shadow) !important;
-  font-family: "Space Grotesk", system-ui, sans-serif !important;
+  font-family: inherit !important;
 }
 
 .maplibregl-popup-tip {
@@ -416,7 +462,7 @@ dialog.rf-modal::backdrop {
   background: var(--glass-bg) !important;
   backdrop-filter: blur(14px) !important;
   border: 1px solid var(--glass-border) !important;
-  border-radius: 3px !important;
+  border-radius: 10px !important;
   box-shadow: var(--glass-shadow) !important;
   overflow: hidden;
 }
@@ -426,18 +472,15 @@ dialog.rf-modal::backdrop {
 }
 
 .maplibregl-ctrl-scale {
-  background: var(--glass-bg) !important;
-  backdrop-filter: blur(10px) !important;
-  color: var(--ink-secondary) !important;
-  border-color: var(--glass-border-strong) !important;
-  font-family: "IBM Plex Mono", monospace !important;
-  font-size: 10px !important;
-  border-radius: 2px !important;
-}
-
-.maplibregl-ctrl-bottom-left {
-  left: 16px !important;
-  bottom: 16px !important;
+  background: none !important;
+  color: #fff !important;
+  border: solid rgba(255, 255, 255, 0.75) !important;
+  border-width: 0 1.5px 1.5px !important;
+  font-family: inherit !important;
+  font-size: 11px !important;
+  line-height: 1.5 !important;
+  text-align: center;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
 }
 
 .maplibregl-ctrl-bottom-right {
@@ -448,7 +491,7 @@ dialog.rf-modal::backdrop {
 .maplibregl-ctrl-attrib.maplibregl-compact {
   background: var(--glass-bg) !important;
   border: 1px solid var(--glass-border) !important;
-  border-radius: 2px !important;
+  border-radius: 6px !important;
   color: var(--ink-secondary) !important;
 }
 
@@ -457,6 +500,10 @@ dialog.rf-modal::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .panel-enter {
+    translate: none;
+  }
+
   *,
   *::before,
   *::after {
