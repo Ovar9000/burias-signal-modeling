@@ -44,6 +44,8 @@ This document serves as both an **engineering audit** to detect silent shader/ma
 | **3D Sector Antenna Gain Roll-Off** | $A_H = \min\!\left(12(\Delta\phi/\phi_{3\text{dB}})^2, 25\right)$, $A_V = \min\!\left(12((\Delta\theta-\theta_{\text{tilt}})/\theta_{3\text{dB}})^2, 20\right)$ | `src/rf/propagation.ts :: calcSectorAntennaGainDb`<br>`src/rf/shaders/rfCompute.wgsl :: main` | Angles (`deg`), Peak Gain (`dBi`) → `dBi` |
 | **Earth Curvature Bulge ($k$-factor)** | $h_{\text{bulge}} = \frac{d_1 d_2}{2 k R_e}$, $R_e = 6\,371\,000\text{ m}$, default $k = 4/3$ | `src/rf/propagation.ts :: calcEarthBulgeM`<br>`src/rf/backhaul.ts :: analyzeBackhaulLink` | $d_1, d_2, R_e$ (`m`), $k$ (dimless) → `m` |
 | **First Fresnel Zone ($F_1$ & $60\% F_1$)** | $r_1 = \sqrt{\frac{\lambda d_1 d_2}{d_1 + d_2}}$, $r_{0.6} = 0.6 r_1$ | `src/rf/propagation.ts :: calcFirstFresnelRadiusM`<br>`src/rf/backhaul.ts :: analyzeBackhaulLink` | $d_1, d_2, \lambda$ (`m`) → `m` |
+| **Parabolic dish gain** (55% efficiency) | $G = 17.8 + 20\log_{10} D + 20\log_{10} f$ | `src/rf/backhaul.ts :: calcDishGainDbi` | $D$ (`m`), $f$ (`GHz`) → `dBi` |
+| **Multipath availability (Vigants-Barnett)** | $U = 6\cdot10^{-7}\,C\,f\,d^3\,10^{-A/10}$, $C$ from 1 (land) to 4 (warm sea) by share of the path over water | `src/rf/backhaul.ts :: calcLinkAvailabilityPct` | $d$ (`km`), $f$ (`GHz`), $A$ (`dB`) → `%` |
 | **Multi-Sector / Tower Power Combination** | Serving: $\max_i(P_i)$; Composite: $10\log_{10}\!\left(\sum_i 10^{P_i/10}\right)$ | `src/rf/propagation.ts :: combinePowerDbm`<br>`src/rf/shaders/rfCompute.wgsl :: main` | `dBm` ↔ `mW` → `dBm` |
 
 ---
@@ -112,9 +114,37 @@ Result for the existing Poblacion sites (Weak tier, RSRP ≥ −110 dBm, after t
 
 The map now draws signal over the sea (usable levels only; no grey "no signal" wash on water), fading out at the edge of the analysis area. The solver range was raised from 28 km to 40 km so a hard range cut-off no longer shows.
 
+### 3.3 Model revision 2026-12-18 (c): where each tower gets its signal from
+
+The old planner checked one dish link at a time between points typed in by hand. Checked against the elevation grid, several of those points were wrong, so the links it approved could not be trusted:
+
+1. **Mainland "ridges" were on low ground.** The source points sat at 9–17 m although the labels claimed 120–185 m. They now stand on real summits in the grid: Balatan (about 136 m), San Andres (about 216 m) and Pasacao (about 130 m).
+2. **The "Central Ridge Repeater" was at 19 m**, not 285 m. Relays are no longer typed in; the app finds ridges in the terrain.
+3. **96 samples per link** left gaps of about 370 m on a 35 km path, enough to step over a hill. Links are now sampled about every 50 m. Balatan to Site Bravo changed from "marginal" to "blocked" because of this.
+4. **The dish was set higher than the tower** (42 m on a 30 m mast). It now hangs 3 m below the top of its tower.
+5. **Dish gain was the same at every frequency.** It now follows dish size (1.2 m) and frequency.
+
+**How a path is chosen** (`src/rf/feedNetwork.ts :: solveFeedNetwork`). A new tower may connect to a town tower already on air, a mainland hill, or another new tower, up to 60 km away. In order of preference:
+
+1. A direct beam that keeps 60% of the first Fresnel zone open. Among several, the one with the shortest total path and the fewest hops wins.
+2. A relay (20 m mast) on a Burias ridge of at least 60 m that can see both ends, no more than 12 km from the tower. Relays close to the tower are preferred because they can share its access and power.
+3. A direct beam with reduced clearance, shown as "May drop out".
+4. If nothing works, the least obstructed beam is drawn up to the hill that stops it.
+
+When a direct beam is not clear, the app also searches for the lowest tower height (5 m steps, up to 80 m) that would clear one.
+
+**Assumptions to confirm before relying on a path:**
+
+- Each mainland hill has, or can get, a fiber connection. The app only checks the terrain.
+- The mainland routes of the Poblacion and Claveria towers are *likely* routes (nearest hill with a clear view). Operators do not publish them, so they are drawn dotted.
+- Sharing a town tower needs its operator's agreement and spare capacity.
+- The elevation grid has no reliable tree or building heights. Add canopy height (often 15–25 m for coconut) to the clearance check on site.
+- Availability covers multipath fading only (Vigants-Barnett). Power cuts, equipment faults and wind damage are not included.
+- Received levels assume full transmit power. On links of a few kilometres a real radio must turn its power down to avoid overloading the receiver.
+
 ## 4. External Cross-Validation Protocol
 
-To independently audit predictions before civil procurement, replicate **Site Alpha — San Pascual North Ridge** (`13.1165° N, 123.0055° E`, 45 m AGL lattice, 700 MHz LTE B28, 43 dBm TX, 1.5 dB feeder loss, 16 dBi 65° sector aimed 290° NW with 4° total downtilt) and the **35 km Balatan Ridge (`13.3169° N, 123.2404° E`, 45 m AGL) ↔ Site Alpha (42 m AGL) 6.0 GHz PtP link** in external RF tools:
+To independently audit predictions before civil procurement, replicate **Site Alpha — San Pascual North Ridge** (`13.1165° N, 123.0055° E`, 45 m AGL lattice, 700 MHz LTE B28, 43 dBm TX, 1.5 dB feeder loss, 16 dBi 65° sector aimed 290° NW with 4° total downtilt) and the **36 km Balatan hill (`13.3244° N, 123.2489° E`, dish 40 m AGL) ↔ Poblacion town tower (`13.1285° N, 122.9841° E`, dish 27 m AGL) 6.0 GHz dish link** in external RF tools:
 
 > **Note:** The site description and the expected values in this table are from the earlier 700 MHz, 45 m starter configuration. Since the revision in section 3.2, Site Alpha defaults to the standard 1800 MHz, 30 m setup. Read the current expected values from the app (point at each check point) before running an audit.
 
@@ -123,7 +153,7 @@ To independently audit predictions before civil procurement, replicate **Site Al
 | **Bolod Poblacion** (`13.1271° N, 122.9791° E`) | `-74 to -82 dBm` (Strong) | *Record during LGU audit* | *Record during LGU audit* | `± 4 dB` |
 | **Sombrero Island** (`13.1435° N, 122.8455° E`, over-water) | `-93 to -101 dBm` (Usable) | *Record during LGU audit* | *Record during LGU audit* | `± 5 dB` |
 | **San Pedro Interior** (`13.0685° N, 123.0120° E`, shadowed) | `-106 to -118 dBm` (Diff.) | *Record during LGU audit* | *Record during LGU audit* | `± 6 dB` |
-| **Balatan ↔ San Pascual 6 GHz PtP (~35 km)** | FSPL `138.9 dB`, $F_1 = 20.9\text{ m}$ | *Record during LGU audit* | *Record during LGU audit* | `± 1.5 dB` / `± 1 m` |
+| **Balatan ↔ Poblacion 6 GHz (36.0 km)** | FSPL `139.1 dB`, $F_1 = 21.2\text{ m}$ | *Record during LGU audit* | *Record during LGU audit* | `± 1.5 dB` / `± 1 m` |
 
 ---
 

@@ -302,8 +302,8 @@ export function MethodologyDialog() {
                   <td className="p-2.5">± 5 dB</td>
                 </tr>
                 <tr>
-                  <td className="p-2.5 font-sans text-[var(--ink-primary)]">Balatan ↔ San Pascual 6 GHz (34 km)</td>
-                  <td className="p-2.5 text-[var(--ink-primary)]">FSPL 138.6 dB, F1 20.6 m</td>
+                  <td className="p-2.5 font-sans text-[var(--ink-primary)]">Balatan ↔ Poblacion 6 GHz (36 km)</td>
+                  <td className="p-2.5 text-[var(--ink-primary)]">FSPL 139.1 dB, F1 21.2 m</td>
                   <td className="p-2.5 text-[var(--ink-muted)]">[ Fill on audit ]</td>
                   <td className="p-2.5 text-[var(--ink-muted)]">[ Fill on audit ]</td>
                   <td className="p-2.5">± 1.5 dB / ± 1 m</td>
