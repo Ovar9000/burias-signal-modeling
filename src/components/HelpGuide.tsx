@@ -67,7 +67,8 @@ export function HelpGuide() {
           </Step>
           <Step n={4} title="Compare before and after">
             Switch between <em>Today</em>, <em>With new towers</em>, and <em>Side by side</em> along the
-            bottom bar. The panel on the right shows the share of people in each barangay with usable signal.
+            bottom bar. The panel on the right shows how many people each tower serves, and the share of
+            people in each barangay with usable signal.
           </Step>
         </ol>
 

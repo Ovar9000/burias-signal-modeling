@@ -142,6 +142,51 @@ When a direct beam is not clear, the app also searches for the lowest tower heig
 - Availability covers multipath fading only (Vigants-Barnett). Power cuts, equipment faults and wind damage are not included.
 - Received levels assume full transmit power. On links of a few kilometres a real radio must turn its power down to avoid overloading the receiver.
 
+### 3.4 Model revision 2026-12-18 (d): how many people each tower serves
+
+**What was wrong before.** The app had 15 places with round population figures and no source. Only 11 of San Pascual's 22 barangays were listed, three pins stood in a different barangay from their label, and Mababang Baybay was filed under San Pascual although it belongs to Claveria. Coverage was an average over a circle of land, so empty hills counted as much as a town. All of this is replaced.
+
+| | Old | New |
+|---|---|---|
+| San Pascual people with usable signal today | 12% | **7%** |
+| With Site Alpha and Site Bravo | 15% | **10%** |
+
+The signal map itself did not change. Only who is counted, and where, did.
+
+**People** (`scripts/build_population.py` → `src/data/burias-population.json`)
+
+1. Head counts are the 2020 Census of Population and Housing, per barangay. They add up exactly to the official totals: San Pascual 44,449 and Claveria 42,142. Barangay counts from the 2024 census could not be found in public; its municipal totals are 44,641 (+0.4%) and 40,733 (−3.3%).
+2. Within a barangay, people are placed on 3 arc-second cells (~90 m) where homes are seen: half by Meta/CIESIN HRSL v1.5 (30 m grid), half by roof area in Google Open Buildings v3 (roofs capped at 200 m² so schools and warehouses do not count as many homes). Each misses homes the other finds.
+3. Cells are rounded to whole people without changing any barangay total.
+
+**Giving people to towers** (`src/rf/servedPopulation.ts :: computePopulationServed`)
+
+- Each tower is solved on its own. A cell belongs to the site with the strongest signal there, if that is at least −100 dBm, the map's "OK" limit. Nobody is counted twice, and the sites add up to the total with usable signal.
+- "Served" follows the UN indicator 9.c.1: people living within range of a signal, whether or not they own a phone.
+- The three San Pascual town towers are one site. They belong to different networks and a Globe phone cannot use a Smart tower, so splitting people between them by signal strength would mean nothing. What each reaches alone is in the JSON export. A new tower likewise only helps customers of the networks that use it.
+
+**Busy hour** (`busyHourPeople`). One antenna in 20 MHz gives its users about 20.5 Mbps together when busy (NGMN, *Guidelines for LTE Backhaul Traffic Estimation*, 2011, table 1). Planning 50 kbps per phone user at the busiest hour (Elnashar, *Practical Aspects of LTE Network Design and Deployment*, section V) that is 410 users; the same paper's own method (33 Mbps, 70% loading, 20% peak margin) gives 385. With 91% of residents on a smartphone (Nielsen rural survey, 2025, people aged 10 and over, so high for a whole population) one antenna has room for about 450 residents. 5G is treated as no more efficient than 4G. Not shown for towers already on air, whose equipment is unknown.
+
+**How far to trust the numbers** (default plan, 640 px, CPU solver)
+
+| Case | San Pascual today → new | More people served | Site Alpha | Site Bravo |
+|---|---|---|---|---|
+| As shown | 7% → 10% | 1,412 | 1,110 | 302 |
+| People placed by HRSL only | 7% → 10% | 1,361 | 1,030 | 331 |
+| People placed by buildings only | 7% → 11% | 1,449 | 1,176 | 273 |
+| All signal 6 dB weaker | 4% → 5% | 380 | 275 | 105 |
+| All signal 6 dB stronger | 9% → 14% | 2,319 | 1,758 | 681 |
+
+Where people are placed hardly matters. The signal prediction does, so a measured drive test is the best way to firm up these counts.
+
+**Not covered**
+
+- About 10,800 people in the south of Claveria live past the southern edge of the elevation data (12.82° N). They are listed as not counted. The Claveria town tower does not reach them in this model (below −130 dBm at the edge).
+- Barangay outlines are indicative, not legal boundaries.
+- People are counted at home, not at work, at school or at sea.
+
+Sources: [PhilAtlas San Pascual](https://www.philatlas.com/luzon/r05/masbate/san-pascual.html), [PhilAtlas Claveria](https://www.philatlas.com/luzon/r05/masbate/claveria.html), [HRSL](https://registry.opendata.aws/dataforgood-fb-hrsl/), [Open Buildings](https://sites.research.google/gr/open-buildings/), [barangay outlines](https://github.com/faeldon/philippines-json-maps), [SDG 9.c.1](https://worldbank.github.io/sdg-metadata/phase-2/metadata/en/9-c-1), [NGMN](https://ngmn.org/wp-content/uploads/NGMN_Whitepaper_Guideline_for_LTE_Backhaul_Traffic_Estimation.pdf), [Elnashar](https://arxiv.org/pdf/1810.02970), [Nielsen](https://www.nielsen.com/news-center/2025/new-nielsen-rural-survey-reveals-the-changing-media-habits-of-filipinos-outside-major-cities/).
+
 ## 4. External Cross-Validation Protocol
 
 To independently audit predictions before civil procurement, replicate **Site Alpha — San Pascual North Ridge** (`13.1165° N, 123.0055° E`, 45 m AGL lattice, 700 MHz LTE B28, 43 dBm TX, 1.5 dB feeder loss, 16 dBi 65° sector aimed 290° NW with 4° total downtilt) and the **36 km Balatan hill (`13.3244° N, 123.2489° E`, dish 40 m AGL) ↔ Poblacion town tower (`13.1285° N, 122.9841° E`, dish 27 m AGL) 6.0 GHz dish link** in external RF tools:

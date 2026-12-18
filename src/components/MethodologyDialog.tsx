@@ -184,6 +184,20 @@ export function MethodologyDialog() {
                 <strong className="font-mono-num text-[var(--ink-primary)]">{importedTowers.length}</strong> verified imports.
               </p>
             </div>
+
+            <div className="p-3.5 rounded-[10px] bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5 md:col-span-2">
+              <div className="font-medium text-[var(--ink-primary)]">People served by each tower</div>
+              <p>
+                Head counts are the 2020 census of all 44 barangays (PSA, via PhilAtlas). Inside each barangay, people
+                are placed where homes are seen from above, half by Meta/CIESIN HRSL v1.5 and half by Google Open
+                Buildings v3 (both CC BY 4.0), using NAMRIA/PSA barangay outlines. Each ~90 m cell goes to the site
+                with the strongest signal there, if it is at least −100 dBm, so nobody is counted twice.
+              </p>
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Caveat: a 6 dB error in predicted signal changes a tower&apos;s count by half or more. Busy-hour room
+                assumes 20.5 Mbps per 20 MHz antenna (NGMN) and 50 kbps per phone user.
+              </p>
+            </div>
           </div>
         </section>
 
