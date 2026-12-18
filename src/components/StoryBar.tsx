@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, RotateCcw } from 'lucide-react';
 import { useSimStore } from '../store/useSimStore';
 import { coverageSummary } from '../ui/coverageSummary';
 import { describeFeed, shortTowerName } from '../ui/feedText';
+import { describeNewlyServed, formatPeople } from '../ui/servedText';
 
 const STEP_COUNT = 4;
 
@@ -47,6 +48,8 @@ export function StoryBar() {
   if (!presenting || !served) return null;
 
   const sum = coverageSummary(served);
+  const newSites = served.sites.filter((s) => !s.existing);
+  const total = (key: 'serves' | 'newlyServed') => newSites.reduce((n, s) => n + s[key], 0);
   const count = enabled.length;
   const feed = exampleId ? network?.feeds[exampleId] : undefined;
 
@@ -58,7 +61,9 @@ export function StoryBar() {
     {
       title: count === 1 ? 'One new tower' : `${count} new towers`,
       text: count
-        ? `${enabled.map((t) => shortTowerName(t.name)).join(' and ')} would serve places the towers already on air cannot reach.`
+        ? `${enabled.map((t) => shortTowerName(t.name)).join(' and ')} would serve about ${formatPeople(total('serves'))} people. ${
+            total('serves') ? describeNewlyServed(total('serves'), total('newlyServed')) : ''
+          }`
         : 'Add a tower to see what it would change.',
     },
     {
@@ -69,7 +74,9 @@ export function StoryBar() {
       title: 'What changes',
       text:
         sum.after > sum.before
-          ? `Usable signal goes from ${sum.before}% to ${sum.after}% of people in San Pascual, and ${sum.improved} places get better signal.`
+          ? `Usable signal goes from ${sum.before}% to ${sum.after}% of people in San Pascual. That is about ${formatPeople(
+              sum.peopleGained
+            )} more people, in ${sum.improved} barangays.`
           : `Usable signal stays at ${sum.before}%. Try the towers on other ridges.`,
     },
   ];
