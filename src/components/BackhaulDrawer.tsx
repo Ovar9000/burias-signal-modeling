@@ -1,531 +1,338 @@
-import { useEffect, useRef, useState } from 'react';
-import uPlot from 'uplot';
-import 'uplot/dist/uPlot.min.css';
-import { AlertTriangle, CheckCircle2, Compass, X, XCircle } from 'lucide-react';
-import { DONOR_SITE_PRESETS } from '../data/presets';
+import { Fragment, useState } from 'react';
+import { House, Mountain, RadioTower, Router, X } from 'lucide-react';
+import { EXISTING_FEED_SITES, FEED_SOURCE_PRESETS } from '../data/presets';
 import { BACKHAUL_TRADEOFF_MATRIX } from '../rf/backhaul';
-import { useSimStore, type UiTheme } from '../store/useSimStore';
-import type { BackhaulLinkAnalysis, BackhaulMode, RainConditionId } from '../types/rf';
-import { GlassSelect, HairlineSlider, SegmentedControl } from './ui/Controls';
+import { useSimStore } from '../store/useSimStore';
+import type { BackhaulLinkAnalysis, FeedNode, RainConditionId, TowerFeed } from '../types/rf';
+import { describeFeed, FEED_STATUS, formatKm, formatSpeed, shortTowerName } from '../ui/feedText';
+import { PathProfile } from './PathProfile';
+import { AccordionSection, GlassSelect, HairlineSlider, SegmentedControl } from './ui/Controls';
 
-/**
- * Theme-aware uPlot 2D Elevation Cross-Section Chart
- * Plots Distance (km) vs. Terrain AMSL, Terrain + Earth Bulge, Direct LOS Ray,
- * First Fresnel Zone (F1) Envelope, and 60% F1 Clearance Envelope.
- */
-function ElevationProfileChart({
-  analysis,
-  theme,
-}: {
-  analysis: BackhaulLinkAnalysis | null;
-  theme: UiTheme;
-}) {
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const plotRef = useRef<uPlot | null>(null);
+const NODE_ICON = { source: Mountain, existing: House, relay: Router, tower: RadioTower } as const;
 
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el || !analysis || analysis.samples.length < 3) return;
+const NODE_ROLE = { source: 'Mainland', existing: 'On air today', tower: 'New tower' } as const;
 
-    const s = analysis.samples;
-    const xDist = s.map((p) => p.distanceKm);
-    const yTerrain = s.map((p) => p.terrainAmslM);
-    const yEffTerrain = s.map((p) => p.effectiveTerrainM);
-    const yLos = s.map((p) => p.losHeightM);
-    const yF1Low = s.map((p) => p.fresnelLowerM);
-    const yF60Low = s.map((p) => p.fresnel60LowerM);
-    const yF1High = s.map((p) => p.fresnelUpperM);
-
-    const statusColor =
-      analysis.status === 'clear'
-        ? '#2ec476'
-        : analysis.status === 'marginal'
-        ? '#ecc23a'
-        : '#c63a42';
-
-    const isLight = theme === 'light';
-    const axisColor = isLight ? '#41586a' : '#7896aa';
-    const gridColor = isLight ? 'rgba(16,32,46,0.09)' : 'rgba(132,190,218,0.10)';
-    const terrainStroke = isLight ? '#41586a' : '#658094';
-    const terrainFill = isLight ? 'rgba(65,88,106,0.22)' : 'rgba(56,120,152,0.24)';
-    const bulgeStroke = isLight ? '#10202e' : '#b8d0e0';
-    const f60Stroke = isLight ? 'rgba(180,83,9,0.72)' : 'rgba(236,192,88,0.72)';
-    const f1Stroke = isLight ? 'rgba(16,32,46,0.28)' : 'rgba(56,217,245,0.34)';
-
-    const width = Math.max(360, el.clientWidth);
-    const height = 176;
-
-    const opts: uPlot.Options = {
-      width,
-      height,
-      padding: [10, 14, 14, 6],
-      cursor: { show: true },
-      legend: { show: false },
-      scales: {
-        x: { time: false },
-        y: { auto: true },
-      },
-      axes: [
-        {
-          stroke: axisColor,
-          grid: { stroke: gridColor, width: 1 },
-          ticks: { stroke: gridColor },
-          font: '10px "IBM Plex Mono", monospace',
-          values: (_u, vals) => vals.map((v) => `${v.toFixed(0)} km`),
-        },
-        {
-          stroke: axisColor,
-          grid: { stroke: gridColor, width: 1 },
-          ticks: { stroke: gridColor },
-          font: '10px "IBM Plex Mono", monospace',
-          size: 46,
-          values: (_u, vals) => vals.map((v) => `${v.toFixed(0)}m`),
-        },
-      ],
-      series: [
-        {},
-        {
-          label: 'Ground',
-          stroke: terrainStroke,
-          fill: terrainFill,
-          width: 1.4,
-        },
-        {
-          label: "Ground incl. Earth's curve",
-          stroke: bulgeStroke,
-          width: 1.2,
-          dash: [4, 3],
-        },
-        {
-          label: 'Straight line between dishes',
-          stroke: statusColor,
-          width: 2.2,
-        },
-        {
-          label: 'Space the beam needs',
-          stroke: f60Stroke,
-          width: 1.1,
-          dash: [3, 3],
-        },
-        {
-          label: 'Full beam (lower edge)',
-          stroke: f1Stroke,
-          width: 1,
-        },
-        {
-          label: 'Full beam (upper edge)',
-          stroke: f1Stroke,
-          width: 1,
-        },
-      ],
-    };
-
-    if (plotRef.current) {
-      plotRef.current.destroy();
-      plotRef.current = null;
-    }
-
-    const data: uPlot.AlignedData = [
-      xDist,
-      yTerrain,
-      yEffTerrain,
-      yLos,
-      yF60Low,
-      yF1Low,
-      yF1High,
-    ];
-    plotRef.current = new uPlot(opts, data, el);
-
-    const obs = new ResizeObserver(() => {
-      if (plotRef.current && el.clientWidth > 200) {
-        plotRef.current.setSize({ width: el.clientWidth, height });
-      }
-    });
-    obs.observe(el);
-
-    return () => {
-      obs.disconnect();
-      plotRef.current?.destroy();
-      plotRef.current = null;
-    };
-  }, [analysis, theme]);
-
-  return (
-    <div className="space-y-1.5">
-      <div
-        ref={wrapRef}
-        className="w-full min-h-[180px] rounded-[2px] bg-[var(--glass-surface)] border border-[var(--glass-border)] overflow-hidden pb-1"
-      />
-      <div className="flex flex-wrap items-center gap-3.5 text-[10px] text-[var(--ink-muted)] px-1">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-3 h-0.5 bg-[var(--rf-strong)]" /> Straight line between dishes
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-3 h-0.5 bg-[var(--ink-primary)] opacity-65" /> Space the beam needs (must stay above ground)
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-3 h-0.5 bg-[var(--ink-primary)] opacity-25" /> Full beam width
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-3 h-0.5 bg-[var(--ink-secondary)]" /> Ground, incl. Earth's curve
-        </span>
-      </div>
-    </div>
-  );
-}
-
+/** "Signal source" drawer: the path that brings the network to each tower, and what is in its way. */
 export function BackhaulDrawer() {
-  const [selectedHop, setSelectedHop] = useState<'hop1' | 'hop2'>('hop1');
+  const [view, setView] = useState<'path' | 'options'>('path');
+  const open = useSimStore((s) => s.backhaulOpen && s.appMode !== 'lgu');
+  const network = useSimStore((s) => s.feedNetwork);
+  const settings = useSimStore((s) => s.feedSettings);
+  const towers = useSimStore((s) => s.proposedTowers);
+  const selectedTowerId = useSimStore((s) => s.selectedTowerId);
+  const selectedHopId = useSimStore((s) => s.selectedHopId);
+  const setOpen = useSimStore((s) => s.setBackhaulOpen);
+  const setFeedSettings = useSimStore((s) => s.setFeedSettings);
+  const setTowerSource = useSimStore((s) => s.setTowerSource);
+  const setSelectedHop = useSimStore((s) => s.setSelectedHop);
+  const focusTower = useSimStore((s) => s.focusTower);
+  const showFeedPath = useSimStore((s) => s.showFeedPath);
+  const updateTower = useSimStore((s) => s.updateTower);
 
-  const appMode = useSimStore((s) => s.appMode);
-  const uiTheme = useSimStore((s) => s.uiTheme);
-  const open = useSimStore((s) => s.backhaulOpen);
-  const backhaul = useSimStore((s) => s.backhaul);
-  const primary = useSimStore((s) => s.backhaulAnalysisPrimary);
-  const hop2 = useSimStore((s) => s.backhaulAnalysisHop2);
-  const proposedTowers = useSimStore((s) => s.proposedTowers);
+  if (!open) return null;
 
-  const setBackhaulOpen = useSimStore((s) => s.setBackhaulOpen);
-  const setBackhaul = useSimStore((s) => s.setBackhaul);
-  const selectDonorPreset = useSimStore((s) => s.selectDonorPreset);
-  const flyToPreset = useSimStore((s) => s.flyToPreset);
-
-  if (appMode === 'lgu' || !open) return null;
-
-  const isMultiHop = backhaul.mode === 'multi-hop' && !!hop2;
-  const activeLink = isMultiHop && selectedHop === 'hop2' ? hop2 : primary;
-
-  const statusMeta = (status: BackhaulLinkAnalysis['status']) => {
-    if (status === 'clear')
-      return {
-        label: 'Link works: clear view between the dishes',
-        cls: 'text-[var(--rf-strong)] bg-[var(--glass-surface)] border-[var(--glass-border-strong)]',
-        Icon: CheckCircle2,
-      };
-    if (status === 'marginal')
-      return {
-        label: 'Link may drop: the ground comes close to the beam',
-        cls: 'text-[var(--rf-usable)] bg-[var(--glass-surface)] border-[var(--glass-border-strong)]',
-        Icon: AlertTriangle,
-      };
-    return {
-      label: 'Link blocked: a hill is in the way',
-      cls: 'text-[var(--rf-dead)] bg-[var(--glass-surface)] border-[var(--glass-border-strong)]',
-      Icon: XCircle,
-    };
-  };
+  const tower = towers.find((t) => t.id === selectedTowerId) ?? towers[0];
+  const feed = tower ? network?.feeds[tower.id] : undefined;
+  const hop = feed?.hops.find((h) => h.id === selectedHopId) ?? feed?.hops[feed.hops.length - 1];
+  const name = tower ? shortTowerName(tower.name) : '';
 
   return (
     <section
-      aria-label="Internet link to the mainland"
-      className="no-print fixed bottom-[68px] left-1/2 -translate-x-1/2 z-25 w-[min(880px,calc(100vw-32px))] max-h-[54vh] instrument-surface-strong instrument-panel overflow-hidden flex flex-col spatial-transition"
+      aria-label="Where the signal comes from"
+      className="panel-enter no-print fixed top-[70px] left-4 z-25 w-[408px] max-h-[calc(100vh-146px)] min-[1440px]:max-h-[calc(100vh-86px)] max-md:top-auto max-md:bottom-[76px] max-md:right-4 max-md:w-auto max-md:max-h-[56vh] instrument-surface-strong overflow-hidden flex flex-col"
+      style={{ '--enter-x': '-14px' } as React.CSSProperties}
     >
-      {/* Header */}
-      <div className="px-4 py-2.5 border-b border-[var(--glass-border)] flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <h2 className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-            Internet link to the mainland
-          </h2>
+      <header className="px-5 pt-4 pb-3 space-y-3 shrink-0 border-b border-[var(--glass-border)]">
+        <div className="flex items-center justify-between">
+          <h2 className="chart-title text-[16px] font-semibold">Where the signal comes from</h2>
           <button
             type="button"
-            onClick={() => flyToPreset('burias-pass')}
-            className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer spatial-transition"
+            onClick={() => setOpen(false)}
+            aria-label="Close signal source panel"
+            className="-mr-1.5 p-1.5 rounded-[7px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
           >
-            <Compass className="w-3 h-3" />
-            <span>Show on map</span>
+            <X className="w-4 h-4" />
           </button>
         </div>
-
-        <div className="flex items-center gap-2">
-          <SegmentedControl<BackhaulMode>
-            ariaLabel="Backhaul mode"
-            size="xs"
-            value={backhaul.mode}
-            onChange={(m) => setBackhaul({ mode: m, useRepeater: m === 'multi-hop' })}
-            options={[
-              { value: 'ptp-microwave', label: 'Direct dish link' },
-              { value: 'multi-hop', label: 'Via a relay' },
-              { value: 'leo-fiber-compare', label: 'Compare options' },
-            ]}
-          />
-          <button
-            type="button"
-            onClick={() => setBackhaulOpen(false)}
-            aria-label="Close internet link panel"
-            className="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Body */}
-      <div className="p-4 overflow-y-auto rf-scroll text-xs">
-        <p className="mb-3 text-[11.5px] text-[var(--ink-secondary)] leading-relaxed">
-          {backhaul.mode === 'leo-fiber-compare'
-            ? 'Ways to connect the new towers to the internet, with rough costs.'
-            : 'Each new tower needs its own connection back to the network. Here a microwave dish on a mainland hilltop beams to a dish on the tower. The beam needs a clear view: no hills in the way.'}
-        </p>
-        {backhaul.mode === 'leo-fiber-compare' ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-[11px]">
-              <thead>
-                <tr className="border-b border-[var(--glass-border)] text-[var(--ink-muted)]">
-                  <th className="py-1.5 pr-3 font-medium">Option</th>
-                  <th className="py-1.5 pr-3 font-medium">Latency</th>
-                  <th className="py-1.5 pr-3 font-medium">Throughput</th>
-                  <th className="py-1.5 pr-3 font-medium">Est. CAPEX</th>
-                  <th className="py-1.5 pr-3 font-medium">OPEX / mo</th>
-                  <th className="py-1.5 font-medium">Resilience</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--glass-border)] text-[var(--ink-secondary)]">
-                {BACKHAUL_TRADEOFF_MATRIX.map((row) => (
-                  <tr key={row.option}>
-                    <td className="py-2 pr-3 font-medium text-[var(--ink-primary)]">{row.option}</td>
-                    <td className="py-2 pr-3 font-mono-num">{row.latencyMs}</td>
-                    <td className="py-2 pr-3 font-mono-num">{row.throughput}</td>
-                    <td className="py-2 pr-3 font-mono-num">{row.capexPhp}</td>
-                    <td className="py-2 pr-3 font-mono-num">{row.opexPhpMonth}</td>
-                    <td className="py-2">{row.typhoonResilience}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <SegmentedControl
+          ariaLabel="Path or other options"
+          size="xs"
+          fullWidth
+          value={view}
+          onChange={setView}
+          options={[
+            { value: 'path', label: 'Path to each tower' },
+            { value: 'options', label: 'Other ways to connect' },
+          ]}
+        />
+        {view === 'path' && towers.length > 1 && (
+          <div className="flex flex-wrap gap-1.5">
+            {towers.map((t) => {
+              const f = network?.feeds[t.id];
+              const active = t.id === tower?.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    focusTower(t.id);
+                    showFeedPath(t.id);
+                  }}
+                  className={`px-3 py-1 rounded-full text-[12px] font-medium inline-flex items-center gap-2 cursor-pointer spatial-transition border ${
+                    active
+                      ? 'border-[var(--accent-brass)] text-[var(--ink-primary)]'
+                      : 'border-[var(--glass-border)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ background: f ? FEED_STATUS[f.status].color : 'var(--ink-muted)' }}
+                  />
+                  {shortTowerName(t.name)}
+                </button>
+              );
+            })}
           </div>
+        )}
+      </header>
+
+      <div className="pl-5 pr-2.5 py-4 overflow-y-auto [scrollbar-gutter:stable] rf-scroll text-[12.5px]">
+        {view === 'options' ? (
+          <OptionsList />
+        ) : !tower || !feed || !hop ? (
+          <p className="py-6 text-[var(--ink-secondary)]">
+            {tower && !tower.enabled
+              ? `${name} is switched off. Switch it on to see where its signal comes from.`
+              : 'Reading the terrain.'}
+          </p>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            {/* Controls Column */}
-            <div className="md:col-span-4 space-y-3">
-              <GlassSelect
-                label="Mainland hilltop"
-                value={backhaul.donor.id}
-                onChange={(id) => selectDonorPreset(id)}
-                options={DONOR_SITE_PRESETS.map((d) => ({
-                  value: d.id,
-                  label: d.name,
-                  meta: `~${d.approxDistanceFromSanPascualKm} km · ${d.region}`,
-                }))}
-              />
+          <>
+            <p className="text-[13px] leading-relaxed text-[var(--ink-secondary)]">{describeFeed(feed, name)}</p>
 
-              <GlassSelect
-                label="Tower on Burias"
-                value={backhaul.targetTowerId ?? ''}
-                onChange={(id) => setBackhaul({ targetTowerId: id })}
-                options={proposedTowers.map((t) => ({
-                  value: t.id,
-                  label: t.name.split('—')[0].trim(),
-                  meta: `ground ${t.groundElevationM} m above sea`,
-                }))}
-              />
+            <PathStops feed={feed} activeHopId={hop.id} onPick={setSelectedHop} />
 
-              <div className="space-y-1">
-                <div className="text-[11px] text-[var(--ink-secondary)]">Radio band</div>
-                <SegmentedControl
-                  ariaLabel="Backhaul microwave frequency"
-                  size="xs"
-                  fullWidth
-                  value={String(backhaul.frequencyGHz)}
-                  onChange={(v) => setBackhaul({ frequencyGHz: Number(v) })}
-                  options={[
-                    { value: '5.8', label: '5.8 GHz' },
-                    { value: '6', label: '6 GHz' },
-                    { value: '11', label: '11 GHz' },
-                    { value: '18', label: '18 GHz' },
-                  ]}
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="text-[11px] text-[var(--ink-secondary)]">Weather</div>
-                <SegmentedControl<RainConditionId>
-                  ariaLabel="Backhaul rain fade condition"
-                  size="xs"
-                  fullWidth
-                  value={backhaul.rainCondition}
-                  onChange={(r) => setBackhaul({ rainCondition: r })}
-                  options={[
-                    { value: 'clear', label: 'Clear' },
-                    { value: 'shower', label: 'Rain' },
-                    { value: 'monsoon', label: 'Monsoon' },
-                    { value: 'typhoon', label: 'Typhoon' },
-                  ]}
-                />
-              </div>
-
-              <HairlineSlider
-                label="Mainland dish height"
-                value={backhaul.donor.dishHeightAglM}
-                min={15}
-                max={85}
-                unit="m"
-                onChange={(v) =>
-                  setBackhaul({ donor: { ...backhaul.donor, dishHeightAglM: v } })
-                }
+            <PathProfile hop={hop} />
+            <dl className="mt-2 grid grid-cols-[0.8fr_1.1fr_1.2fr] gap-3 border-t border-[var(--glass-border)] pt-2.5">
+              <Fact label="Beam length" value={`${hop.analysis.distanceKm.toFixed(1)} km`} />
+              <Fact
+                label="Speed it can carry"
+                value={hop.analysis.status === 'blocked' ? 'None' : formatSpeed(hop.analysis.estimatedThroughputMbps)}
               />
-              <HairlineSlider
-                label={isMultiHop && selectedHop === 'hop1' ? 'Relay dish height' : 'Tower dish height'}
-                value={
-                  isMultiHop && selectedHop === 'hop1'
-                    ? backhaul.repeater.dishHeightAglM
-                    : backhaul.receiver.dishHeightAglM
-                }
-                min={15}
-                max={85}
-                unit="m"
-                onChange={(v) => {
-                  if (isMultiHop && selectedHop === 'hop1') {
-                    setBackhaul({ repeater: { ...backhaul.repeater, dishHeightAglM: v } });
-                  } else {
-                    setBackhaul({ receiver: { ...backhaul.receiver, dishHeightAglM: v } });
-                  }
-                }}
-              />
-              <HairlineSlider
-                label="Air bending (k-factor)"
-                value={backhaul.kFactor}
-                min={0.67}
-                max={2.2}
-                step={0.05}
-                decimals={2}
-                onChange={(v) => setBackhaul({ kFactor: v })}
-              />
+              <Fact label="In this weather" value={weatherVerdict(hop.analysis)} />
+            </dl>
 
-              {activeLink && (
-                <div className="pt-2 border-t border-[var(--glass-border)] space-y-2 text-[11px]">
-                  <div className="flex items-center justify-between text-[var(--ink-secondary)]">
-                    <span>Lowest dish heights that work</span>
-                    <span className="font-mono-num text-[var(--ink-primary)] font-medium">
-                      {activeLink.recommendedDonorAglM} m / {activeLink.recommendedReceiverAglM} m
-                    </span>
-                  </div>
-                  {activeLink.status !== 'clear' && (
+            <div className="mt-4 space-y-4">
+                {feed.overrideIgnored && (
+                  <p className="text-[var(--beam-marginal)] leading-snug">
+                    The source you chose cannot be used here, so this tower picked another one.
+                  </p>
+                )}
+                {feed.directHeightM !== null && (
+                  <div className="space-y-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        if (isMultiHop && selectedHop === 'hop1') {
-                          setBackhaul({
-                            donor: { ...backhaul.donor, dishHeightAglM: activeLink.recommendedDonorAglM },
-                            repeater: { ...backhaul.repeater, dishHeightAglM: activeLink.recommendedReceiverAglM },
-                          });
-                        } else if (isMultiHop && selectedHop === 'hop2') {
-                          setBackhaul({
-                            repeater: { ...backhaul.repeater, dishHeightAglM: activeLink.recommendedDonorAglM },
-                            receiver: { ...backhaul.receiver, dishHeightAglM: activeLink.recommendedReceiverAglM },
-                          });
-                        } else {
-                          setBackhaul({
-                            donor: { ...backhaul.donor, dishHeightAglM: activeLink.recommendedDonorAglM },
-                            receiver: { ...backhaul.receiver, dishHeightAglM: activeLink.recommendedReceiverAglM },
-                          });
-                        }
-                      }}
-                      className="w-full py-1.5 rounded-lg bg-[var(--active-bg)] text-[var(--active-fg)] font-medium cursor-pointer spatial-transition hover:opacity-90"
+                      onClick={() => updateTower(tower.id, { heightAglM: feed.directHeightM! })}
+                      className="w-full py-2 rounded-[8px] bg-[var(--active-bg)] text-[var(--active-fg)] font-semibold cursor-pointer hover:opacity-90 spatial-transition"
                     >
-                      Use these heights
+                      Raise tower to {feed.directHeightM} m
                     </button>
-                  )}
-                  {activeLink.needsHilltopCpe && (
-                    <p className="text-[10.5px] text-[var(--rf-usable)] leading-snug">
-                      A ridge shades this spot. A small relay on a nearby hilltop could pass the signal down.
+                    <p className="text-[11.5px] text-[var(--ink-muted)] leading-snug">
+                      {feed.relay ? 'High enough to do without the relay.' : 'High enough to see over the hill.'}
                     </p>
-                  )}
+                  </div>
+                )}
+                <GlassSelect
+                  label="Get signal from"
+                  value={settings.sourceByTower[tower.id] ?? 'auto'}
+                  onChange={(id) => setTowerSource(tower.id, id === 'auto' ? null : id)}
+                  options={[
+                    { value: 'auto', label: 'Best available', meta: 'Nearest clear path, with a relay if needed' },
+                    ...[...EXISTING_FEED_SITES, ...FEED_SOURCE_PRESETS].map((n) => ({
+                      value: n.id,
+                      label: n.name,
+                      meta: n.notes,
+                    })),
+                    ...towers
+                      .filter((t) => t.id !== tower.id && t.enabled)
+                      .map((t) => ({ value: t.id, label: shortTowerName(t.name), meta: 'New tower' })),
+                  ]}
+                />
+                <div className="space-y-1">
+                  <div className="text-[12px] text-[var(--ink-secondary)]">Weather along the beam</div>
+                  <SegmentedControl<RainConditionId>
+                    ariaLabel="Weather along the beam"
+                    size="xs"
+                    fullWidth
+                    value={settings.rainCondition}
+                    onChange={(r) => setFeedSettings({ rainCondition: r })}
+                    options={[
+                      { value: 'clear', label: 'Clear' },
+                      { value: 'shower', label: 'Rain' },
+                      { value: 'monsoon', label: 'Monsoon' },
+                      { value: 'typhoon', label: 'Typhoon' },
+                    ]}
+                  />
                 </div>
-              )}
-            </div>
-
-            {/* Chart & Telemetry Column */}
-            <div className="md:col-span-8 space-y-3">
-              {activeLink && (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {(() => {
-                        const m = statusMeta(activeLink.status);
-                        const Icon = m.Icon;
-                        return (
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-medium ${m.cls}`}
-                          >
-                            <Icon className="w-3.5 h-3.5" />
-                            <span>{m.label}</span>
-                          </span>
-                        );
-                      })()}
-
-                      {isMultiHop && (
-                        <SegmentedControl
-                          ariaLabel="Select multi-hop segment"
-                          size="xs"
-                          value={selectedHop}
-                          onChange={(v) => setSelectedHop(v as 'hop1' | 'hop2')}
-                          options={[
-                            { value: 'hop1', label: 'Mainland → relay' },
-                            { value: 'hop2', label: 'Relay → tower' },
-                          ]}
-                        />
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-secondary)]">
-                      <span>
-                        <strong className="text-[var(--ink-primary)] font-mono-num">{activeLink.distanceKm.toFixed(1)} km</strong> long
-                      </span>
-                      <span>
-                        about{' '}
-                        <strong className="text-[var(--ink-primary)] font-mono-num">
-                          {activeLink.estimatedThroughputMbps[0]}–{activeLink.estimatedThroughputMbps[1]} Mbps
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-
-                  <ElevationProfileChart analysis={activeLink} theme={uiTheme} />
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5 font-mono-num text-[10.5px]">
-                    <StatCell
-                      label="Safety margin"
-                      value={`${activeLink.fadeMarginDb.toFixed(1)} dB`}
-                      note={
-                        activeLink.fadeMarginDb >= 20
-                          ? 'Plenty: survives heavy rain'
-                          : activeLink.fadeMarginDb >= 10
-                          ? 'Some: may drop in storms'
-                          : 'Too little: unreliable'
-                      }
-                    />
-                    <StatCell
-                      label="Signal received"
-                      value={`${activeLink.receivedSignalDbm.toFixed(1)} dBm`}
-                      note={`Path loss ${activeLink.fsplDb.toFixed(1)} dB`}
-                    />
-                    <StatCell
-                      label="Earth's curve"
-                      value={`${activeLink.maxBulgeM.toFixed(1)} m`}
-                      note="Raises the ground midway"
-                    />
-                    <StatCell
-                      label="Lost to rain / hills"
-                      value={`${activeLink.rainFadeDb.toFixed(1)} / ${activeLink.diffractionLossDb.toFixed(1)} dB`}
-                      note={`Beam width ${activeLink.midFresnelM.toFixed(1)} m`}
+                <AccordionSection title="Engineering details">
+                  <div className="space-y-1">
+                    <div className="text-[12px] text-[var(--ink-secondary)]">Radio band (GHz)</div>
+                    <SegmentedControl
+                      ariaLabel="Dish link radio band"
+                      size="xs"
+                      fullWidth
+                      value={String(settings.frequencyGHz)}
+                      onChange={(v) => setFeedSettings({ frequencyGHz: Number(v) })}
+                      options={[
+                        { value: '5.8', label: '5.8' },
+                        { value: '6', label: '6' },
+                        { value: '11', label: '11' },
+                        { value: '18', label: '18' },
+                      ]}
                     />
                   </div>
-                </>
-              )}
+                  <HairlineSlider
+                    label="Mainland dish height"
+                    value={settings.sourceDishHeightAglM}
+                    min={15}
+                    max={85}
+                    unit="m"
+                    onChange={(v) => setFeedSettings({ sourceDishHeightAglM: v })}
+                  />
+                  <HairlineSlider
+                    label="Refraction k-factor"
+                    value={settings.kFactor}
+                    min={0.67}
+                    max={2.2}
+                    step={0.01}
+                    decimals={2}
+                    onChange={(v) => setFeedSettings({ kFactor: v })}
+                  />
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-2">
+                    <Fact label="Received signal" value={`${hop.analysis.receivedSignalDbm.toFixed(1)} dBm`} />
+                    <Fact label="Fade margin" value={`${hop.analysis.fadeMarginDb.toFixed(1)} dB`} />
+                    <Fact label="Free-space loss" value={`${hop.analysis.fsplDb.toFixed(1)} dB`} />
+                    <Fact label="Terrain loss" value={`${hop.analysis.diffractionLossDb.toFixed(1)} dB`} />
+                    <Fact label="Rain loss" value={`${hop.analysis.rainFadeDb.toFixed(1)} dB`} />
+                    <Fact label="Least clearance" value={`${(hop.analysis.minClearanceRatio * 100).toFixed(0)}% of F1`} />
+                    <Fact label="Earth bulge" value={`${hop.analysis.maxBulgeM.toFixed(1)} m`} />
+                    <Fact label="Clear-air availability" value={`${(Math.floor(hop.analysis.availabilityPct * 1000) / 1000).toFixed(3)}%`} />
+                    <Fact label="Modulation" value={hop.analysis.modulationSummary.split(' ')[0]} />
+                  </dl>
+                </AccordionSection>
             </div>
-          </div>
+
+            <p className="mt-3 text-[11.5px] leading-snug text-[var(--ink-muted)]">
+              Dotted beams are the likely route of towers already on air. Operators do not publish their real
+              routes, and sharing a town tower needs their agreement.
+            </p>
+          </>
         )}
       </div>
     </section>
   );
 }
 
-function StatCell({ label, value, note }: { label: string; value: string; note?: string }) {
+/** The path as a list of stops, from the mainland down to the tower. Pick a beam to see its ground. */
+function PathStops(props: { feed: TowerFeed; activeHopId: string; onPick: (id: string) => void }) {
+  const { feed, activeHopId, onPick } = props;
   return (
-    <div className="px-2.5 py-2 rounded-[2px] bg-[var(--glass-surface)] border border-[var(--glass-border)]">
-      <div className="font-sans text-[10.5px] text-[var(--ink-muted)]">{label}</div>
-      <div className="text-[var(--ink-primary)] font-medium">{value}</div>
-      {note && <div className="font-sans text-[10.5px] text-[var(--ink-muted)]">{note}</div>}
+    <div className="my-4">
+      <Stop node={feed.hops[0].from} />
+      {feed.hops.map((h) => {
+        const active = h.id === activeHopId;
+        const status = FEED_STATUS[h.analysis.status];
+        return (
+          <Fragment key={h.id}>
+            <button
+              type="button"
+              onClick={() => onPick(h.id)}
+              aria-pressed={active}
+              title={`Show the ground between ${h.from.shortName} and ${h.to.shortName}`}
+              className={`w-full h-[34px] pr-3 flex items-center text-left rounded-[8px] cursor-pointer spatial-transition ${
+                active ? 'bg-[var(--glass-surface-hover)]' : 'hover:bg-[var(--glass-surface)]'
+              }`}
+            >
+              <span className="w-[30px] h-full flex justify-center shrink-0">
+                <span
+                  className="h-full border-l-2"
+                  style={{
+                    borderColor: status.color,
+                    borderStyle: h.assumed ? 'dotted' : h.analysis.status === 'blocked' ? 'dashed' : 'solid',
+                  }}
+                />
+              </span>
+              <span
+                className={`ml-3 flex-1 ${active ? 'text-[var(--ink-primary)] font-medium' : 'text-[var(--ink-secondary)]'}`}
+              >
+                {formatKm(h.analysis.distanceKm)} beam
+              </span>
+              <span className="text-[12px]" style={{ color: status.color }}>
+                {h.analysis.status === 'clear' && h.assumed ? 'Likely route' : h.analysis.status === 'clear' ? 'Clear' : status.label}
+              </span>
+            </button>
+            <Stop node={h.to} selected={h.to.id === feed.towerId} />
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+function Stop({ node, selected = false }: { node: FeedNode; selected?: boolean }) {
+  const Icon = NODE_ICON[node.kind];
+  return (
+    <div className="flex items-center pr-3">
+      <span
+        className={`w-[30px] h-[30px] shrink-0 rounded-full flex items-center justify-center border ${
+          selected
+            ? 'border-[var(--accent-brass)] text-[var(--accent-brass)]'
+            : 'border-[var(--glass-border-strong)] text-[var(--ink-primary)]'
+        }`}
+      >
+        <Icon className="w-[15px] h-[15px]" />
+      </span>
+      <span className="ml-3 flex-1 text-[13.5px] font-medium text-[var(--ink-primary)]">{node.shortName}</span>
+      <span className="text-[12px] text-[var(--ink-muted)]">
+        {node.kind === 'relay' ? `On a ${Math.round(node.groundElevationM)} m ridge` : NODE_ROLE[node.kind]}
+      </span>
+    </div>
+  );
+}
+
+function weatherVerdict(a: BackhaulLinkAnalysis): string {
+  if (a.status === 'blocked') return 'No link';
+  if (a.status === 'marginal') return 'May drop out';
+  return a.fadeMarginDb >= 25 ? 'Holds easily' : 'Holds';
+}
+
+function Fact({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-[11.5px] text-[var(--ink-muted)] leading-tight">{label}</dt>
+      <dd className="mt-0.5 text-[13px] font-medium text-[var(--ink-primary)]">{value}</dd>
+    </div>
+  );
+}
+
+function OptionsList() {
+  return (
+    <div className="space-y-4">
+      {BACKHAUL_TRADEOFF_MATRIX.map((r) => (
+        <div key={r.option} className="pb-4 border-b border-[var(--glass-border)]">
+          <h3 className="text-[13.5px] font-semibold text-[var(--ink-primary)]">{r.option}</h3>
+          <p className="mt-0.5 leading-snug text-[var(--ink-secondary)]">{r.bestUseCase}</p>
+          <dl className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2.5">
+            <Fact label="Speed" value={r.throughput} />
+            <Fact label="Cost to build" value={r.capexPhp} />
+            <Fact label="Cost per month" value={r.opexPhpMonth} />
+            <Fact label="In a typhoon" value={r.typhoonResilience} />
+          </dl>
+        </div>
+      ))}
+      <p className="text-[11.5px] text-[var(--ink-muted)]">
+        Costs are rough planning figures. Ask suppliers for quotes.
+      </p>
     </div>
   );
 }

@@ -20,6 +20,7 @@ import type {
   SectorPresetType,
   TowerStructureType,
 } from '../types/rf';
+import { describeFeed, FEED_STATUS, shortTowerName } from '../ui/feedText';
 import {
   AccordionSection,
   GlassSelect,
@@ -35,6 +36,8 @@ import {
  */
 export function LeftPanel() {
   const [importStatus, setImportStatus] = useState<string | null>(null);
+  const showFeedLinks = useSimStore((s) => s.showFeedLinks);
+  const setShowFeedLinks = useSimStore((s) => s.setShowFeedLinks);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const appMode = useSimStore((s) => s.appMode);
@@ -133,9 +136,8 @@ export function LeftPanel() {
   return (
     <aside
       aria-label={inspectorPanel === 'tower' ? 'Tower settings' : 'Map settings'}
-      className={`no-print fixed top-[64px] left-4 z-25 w-[312px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-206px)] min-h-[200px] instrument-surface ${
-        inspectorPanel === 'tower' ? 'instrument-panel-cyan' : 'instrument-panel'
-      } flex flex-col overflow-hidden spatial-transition`}
+      className="panel-enter no-print fixed top-[70px] max-[700px]:top-[122px] left-4 z-25 w-[312px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-176px)] min-h-[200px] instrument-surface flex flex-col overflow-hidden"
+      style={{ '--enter-x': '-14px' } as React.CSSProperties}
     >
       {/* Header */}
       <div className="px-4 py-2.5 border-b border-[var(--glass-border)] flex items-center justify-between gap-2 shrink-0">
@@ -147,7 +149,7 @@ export function LeftPanel() {
           onClick={() => selectTower(null)}
           title="Close (Esc)"
           aria-label="Close panel"
-          className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer shrink-0 spatial-transition"
+          className="p-1 rounded-[7px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer shrink-0 spatial-transition"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -169,9 +171,9 @@ export function LeftPanel() {
                         selectTower(t.id);
                         flyToCoords(t.lng, t.lat, 12.2, 54);
                       }}
-                      className={`px-2.5 py-1 rounded-[2px] text-[11.5px] font-medium whitespace-nowrap cursor-pointer spatial-transition ${
+                      className={`px-3 py-1 rounded-full text-[12px] font-medium whitespace-nowrap cursor-pointer spatial-transition ${
                         active
-                          ? 'bg-[var(--active-bg)] text-[var(--active-fg)]'
+                          ? 'border border-[var(--accent-brass)] text-[var(--ink-primary)]'
                           : 'border border-[var(--glass-border)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)]'
                       }`}
                     >
@@ -200,7 +202,9 @@ export function LeftPanel() {
               </p>
             </div>
 
-            {/* Spire design */}
+            <FeedSummary towerId={selectedTower.id} name={selectedTower.name} />
+
+            {/* Tower design */}
             <div className="space-y-1.5">
               <div className={fieldLabel}>Tower design</div>
               <SegmentedControl<TowerStructureType>
@@ -228,7 +232,7 @@ export function LeftPanel() {
                 unit="m"
                 onChange={(v) => updateTower(selectedTower.id, { heightAglM: v })}
               />
-              <p className={hintText}>Taller spires clear more ridges and reach farther.</p>
+              <p className={hintText}>Taller towers see over more ridges and reach farther.</p>
             </div>
 
             {/* Band */}
@@ -280,8 +284,8 @@ export function LeftPanel() {
             </div>
 
             <ToggleRow
-              label="Show 3D holographic beams"
-              hint="Projects where each antenna array points"
+              label="Show antenna reach in 3D"
+              hint="A shape showing where each antenna points"
               checked={selectedTower.show3DLobes}
               onChange={(v) => updateTower(selectedTower.id, { show3DLobes: v })}
             />
@@ -309,7 +313,7 @@ export function LeftPanel() {
             <button
               type="button"
               onClick={() => setPlacementMode(true)}
-              className="w-full py-2 rounded-[2px] border border-dashed border-[var(--glass-border-strong)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--accent-brass)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center gap-1.5 cursor-pointer spatial-transition"
+              className="w-full py-2 rounded-[7px] border border-dashed border-[var(--glass-border-strong)] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--accent-brass)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center gap-1.5 cursor-pointer spatial-transition"
             >
               <Plus className="w-3.5 h-3.5" /> Add another tower
             </button>
@@ -519,8 +523,14 @@ export function LeftPanel() {
               onChange={(v) => setRfEnv({ showContours: v })}
             />
             <ToggleRow
+              label="Show signal sources"
+              hint="Beams from the mainland to each tower"
+              checked={showFeedLinks}
+              onChange={setShowFeedLinks}
+            />
+            <ToggleRow
               label="Show existing towers"
-              hint={`Estimated positions · ${existingTowers.length + importedTowers.length} towers in the region`}
+              hint={`${existingTowers.length + importedTowers.length} towers in the region, estimated positions`}
               checked={existingFilters.showLayer}
               onChange={(v) => setExistingFilters({ showLayer: v })}
             />
@@ -579,7 +589,7 @@ export function LeftPanel() {
                   if (f) handleImportFile(f);
                 }}
                 onClick={() => fileInputRef.current?.click()}
-                className="p-2.5 rounded-[2px] border border-dashed border-[var(--glass-border-strong)] bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] hover:border-[var(--accent-brass)] text-center cursor-pointer spatial-transition"
+                className="p-2.5 rounded-[7px] border border-dashed border-[var(--glass-border-strong)] bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] hover:border-[var(--accent-brass)] text-center cursor-pointer spatial-transition"
               >
                 <Upload className="w-3.5 h-3.5 text-[var(--ink-secondary)] mx-auto mb-1" />
                 <div className="text-[12px] font-medium text-[var(--ink-primary)]">Add a tower list</div>
@@ -657,6 +667,32 @@ export function LeftPanel() {
   );
 }
 
+/** Where this tower gets its signal from, in a sentence */
+function FeedSummary({ towerId, name }: { towerId: string; name: string }) {
+  const feed = useSimStore((s) => s.feedNetwork?.feeds[towerId]);
+  const setBackhaulOpen = useSimStore((s) => s.setBackhaulOpen);
+  if (!feed) return null;
+  const status = FEED_STATUS[feed.status];
+  return (
+    <div className="rounded-[9px] bg-[var(--glass-surface)] px-3 py-2.5">
+      <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--ink-primary)]">
+        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: status.color }} />
+        {status.label}
+      </div>
+      <p className="mt-1 text-[12px] leading-snug text-[var(--ink-secondary)]">
+        {describeFeed(feed, shortTowerName(name))}
+      </p>
+      <button
+        type="button"
+        onClick={() => setBackhaulOpen(true)}
+        className="mt-1.5 text-[12px] font-medium text-[var(--tower-accent)] hover:underline underline-offset-2 cursor-pointer"
+      >
+        See the path
+      </button>
+    </div>
+  );
+}
+
 function ActionButton(props: {
   onClick: () => void;
   icon: React.ReactNode;
@@ -671,7 +707,7 @@ function ActionButton(props: {
       onClick={onClick}
       disabled={disabled}
       title={disabled ? 'At least one proposed tower is needed' : undefined}
-      className={`py-1.5 rounded-[2px] border border-[var(--glass-border)] bg-[var(--glass-surface)] text-[11.5px] inline-flex items-center justify-center gap-1.5 spatial-transition ${
+      className={`py-1.5 rounded-[7px] border border-[var(--glass-border)] bg-[var(--glass-surface)] text-[11.5px] inline-flex items-center justify-center gap-1.5 spatial-transition ${
         disabled
           ? 'opacity-40 cursor-not-allowed text-[var(--ink-muted)]'
           : `cursor-pointer hover:bg-[var(--glass-surface-hover)] ${
@@ -693,7 +729,7 @@ function FilterChip(props: { active: boolean; onClick: () => void; label: string
       type="button"
       onClick={props.onClick}
       aria-pressed={props.active}
-      className={`px-2 py-0.5 rounded-[2px] text-[11px] border cursor-pointer spatial-transition ${
+      className={`px-2 py-0.5 rounded-[7px] text-[11px] border cursor-pointer spatial-transition ${
         props.active
           ? 'bg-[var(--active-soft-bg)] border-[var(--accent-brass)] text-[var(--ink-primary)]'
           : 'border-[var(--glass-border)] text-[var(--ink-muted)]'

@@ -4,7 +4,6 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { BURIAS_BARANGAYS } from '../data/barangays';
 import { CAMERA_PRESETS, STANDARD_SITE } from '../data/presets';
-import { analyzeBackhaulLink } from '../rf/backhaul';
 import { BURIAS_CENTER } from '../rf/constants';
 import {
   BURIAS_ISLAND_HIRES_BOUNDS,
@@ -13,6 +12,7 @@ import {
   sampleDemElevation,
   type DemGrid,
 } from '../rf/demLoader';
+import { solveFeedNetwork, type LinkCache } from '../rf/feedNetwork';
 import {
   combineCoverageResults,
   computeBarangayScores,
@@ -418,6 +418,8 @@ export function MapViewport() {
   const threeLayerRef = useRef<ThreeTowerLayer | null>(null);
   const towerMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
   const barangayMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
+  const feedMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
+  const linkCacheRef = useRef<LinkCache>(new Map());
   const solveTimerRef = useRef<number | null>(null);
   const solveSeqRef = useRef(0);
   const mapLoadedRef = useRef(false);
@@ -446,10 +448,12 @@ export function MapViewport() {
   const existingTowers = useSimStore((s) => s.existingTowers);
   const importedTowers = useSimStore((s) => s.importedTowers);
   const existingFilters = useSimStore((s) => s.existingFilters);
-  const backhaul = useSimStore((s) => s.backhaul);
+  const feedSettings = useSimStore((s) => s.feedSettings);
+  const feedNetwork = useSimStore((s) => s.feedNetwork);
+  const selectedHopId = useSimStore((s) => s.selectedHopId);
+  const showFeedLinks = useSimStore((s) => s.showFeedLinks);
+  const fitRequest = useSimStore((s) => s.fitRequest);
   const backhaulOpen = useSimStore((s) => s.backhaulOpen);
-  const backhaulAnalysisPrimary = useSimStore((s) => s.backhaulAnalysisPrimary);
-  const backhaulAnalysisHop2 = useSimStore((s) => s.backhaulAnalysisHop2);
   const comparisonMode = useSimStore((s) => s.comparisonMode);
   const splitPercent = useSimStore((s) => s.splitPercent);
   const basemapStyle = useSimStore((s) => s.basemapStyle);
@@ -483,7 +487,7 @@ export function MapViewport() {
         if (cancelled) return;
         window.__BURIAS_MARK__?.('regionalDemReady');
 
-        // Batch DEM readiness + tower/backhaul elevation snapping in ONE store update
+        // Batch DEM readiness + tower elevation snapping in ONE store update
         const st = useSimStore.getState();
         let towersChanged = false;
         const snappedTowers = st.proposedTowers.map((t) => {
@@ -494,32 +498,11 @@ export function MapViewport() {
           }
           return t;
         });
-        const target = snappedTowers.find((t) => t.id === st.backhaul.targetTowerId);
-        const donorElev = Math.round(
-          sampleDemElevation(grid, st.backhaul.donor.lng, st.backhaul.donor.lat)
-        );
-        const repElev = Math.round(
-          sampleDemElevation(grid, st.backhaul.repeater.lng, st.backhaul.repeater.lat)
-        );
 
         useSimStore.setState({
           demGrid: grid,
           demStatus: 'ready',
           proposedTowers: towersChanged ? snappedTowers : st.proposedTowers,
-          backhaul: {
-            ...st.backhaul,
-            donor: { ...st.backhaul.donor, groundElevationM: donorElev },
-            repeater: { ...st.backhaul.repeater, groundElevationM: repElev },
-            receiver: target
-              ? {
-                  ...st.backhaul.receiver,
-                  name: target.name,
-                  lng: target.lng,
-                  lat: target.lat,
-                  groundElevationM: target.groundElevationM,
-                }
-              : st.backhaul.receiver,
-          },
         });
       })
       .catch(() => {
@@ -1068,6 +1051,7 @@ export function MapViewport() {
         const foot = m.getElement().querySelector('.spatial-pin-anchor');
         if (foot) placed.push(foot.getBoundingClientRect());
       }
+      for (const m of feedMarkersRef.current.values()) placed.push(m.getElement().getBoundingClientRect());
       for (const m of barangayMarkersRef.current.values()) {
         const el = m.getElement();
         const pill = el.querySelector('.spatial-brgy-pill');
@@ -1124,6 +1108,8 @@ export function MapViewport() {
       towerMarkersRef.current.clear();
       for (const m of barangayMarkersRef.current.values()) m.remove();
       barangayMarkersRef.current.clear();
+      for (const m of feedMarkersRef.current.values()) m.remove();
+      feedMarkersRef.current.clear();
       map.remove();
       mapRef.current = null;
       mapLoadedRef.current = false;
@@ -1693,44 +1679,130 @@ export function MapViewport() {
     basemapStyle,
   ]);
 
-  // 8. Recompute Backhaul & Fresnel Path Analysis whenever DEM, backhaul config, or target tower changes
+  // 8. Work out where every tower gets its signal from. While a tower is dragged this runs on
+  // the live position, so its beams follow along and turn red the moment a hill gets in the way.
+  const solveFeeds = () => {
+    const st = useSimStore.getState();
+    if (!st.demGrid) return;
+    const towers = transientDragState.isDragging
+      ? st.proposedTowers.map((t) =>
+          t.id === transientDragState.draggingTowerId
+            ? { ...t, lng: transientDragState.lng, lat: transientDragState.lat }
+            : t
+        )
+      : st.proposedTowers;
+    st.setFeedNetwork(
+      solveFeedNetwork({ dem: st.demGrid, towers, settings: st.feedSettings, cache: linkCacheRef.current })
+    );
+  };
+
   useEffect(() => {
     if (!demGrid) return;
-    const sampler = (lng: number, lat: number) => sampleDemElevation(demGrid, lng, lat);
+    // After the first coverage paint, so it never delays the map appearing
+    const id = window.setTimeout(solveFeeds, hasSolvedOnceRef.current && feedNetwork ? 0 : 60);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demGrid, proposedTowers, feedSettings]);
 
-    if (backhaul.mode === 'multi-hop' || backhaul.useRepeater) {
-      const hop1 = analyzeBackhaulLink({
-        donor: backhaul.donor,
-        receiver: backhaul.repeater,
-        frequencyGHz: backhaul.frequencyGHz,
-        bandwidthMHz: backhaul.bandwidthMHz,
-        kFactor: backhaul.kFactor,
-        rainCondition: backhaul.rainCondition,
-        sampleElevation: sampler,
-      });
-      const hop2 = analyzeBackhaulLink({
-        donor: backhaul.repeater,
-        receiver: backhaul.receiver,
-        frequencyGHz: backhaul.frequencyGHz,
-        bandwidthMHz: backhaul.bandwidthMHz,
-        kFactor: backhaul.kFactor,
-        rainCondition: backhaul.rainCondition,
-        sampleElevation: sampler,
-      });
-      useSimStore.getState().setBackhaulAnalyses(hop1, hop2);
-    } else {
-      const primary = analyzeBackhaulLink({
-        donor: backhaul.donor,
-        receiver: backhaul.receiver,
-        frequencyGHz: backhaul.frequencyGHz,
-        bandwidthMHz: backhaul.bandwidthMHz,
-        kFactor: backhaul.kFactor,
-        rainCondition: backhaul.rainCondition,
-        sampleElevation: sampler,
-      });
-      useSimStore.getState().setBackhaulAnalyses(primary, null);
+  // 8b. Draw the beams
+  useEffect(() => {
+    const feed = selectedTowerId ? feedNetwork?.feeds[selectedTowerId] : undefined;
+    const lastHop = feed?.hops[feed.hops.length - 1];
+    threeLayerRef.current?.syncFeed(showFeedLinks || backhaulOpen ? feedNetwork : null, {
+      exaggeration: rfEnv.terrainExaggeration,
+      focusHopIds: backhaulOpen && feed ? new Set(feed.hops.map((h) => h.id)) : null,
+      tubeHopId: backhaulOpen ? (selectedHopId ?? lastHop?.id ?? null) : null,
+      existingOnly: comparisonMode === 'before' && !backhaulOpen,
+    });
+  }, [
+    feedNetwork,
+    showFeedLinks,
+    backhaulOpen,
+    selectedHopId,
+    selectedTowerId,
+    comparisonMode,
+    rfEnv.terrainExaggeration,
+  ]);
+
+  // 8c. Name the mainland hills and relays in use, and mark any hill that blocks a beam
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded) return;
+    const wanted = new Map<string, { lng: number; lat: number; kind: string; title: string; note: string }>();
+    if (feedNetwork && (showFeedLinks || backhaulOpen)) {
+      const existingOnly = comparisonMode === 'before' && !backhaulOpen;
+      for (const h of feedNetwork.hops) {
+        if (existingOnly && !h.assumed) continue;
+        for (const n of [h.from, h.to]) {
+          if (n.kind === 'source') {
+            wanted.set(n.id, { lng: n.lng, lat: n.lat, kind: 'source', title: n.shortName, note: 'Mainland source' });
+          } else if (n.kind === 'relay') {
+            wanted.set(n.id, {
+              lng: n.lng,
+              lat: n.lat,
+              kind: 'relay',
+              title: 'Relay',
+              note: `${Math.round(n.groundElevationM)} m ridge`,
+            });
+          }
+        }
+        if (h.analysis.status === 'blocked') {
+          const s = h.analysis.samples;
+          const at = s[Math.round((h.analysis.worstObstructionKm / h.analysis.distanceKm) * (s.length - 1))];
+          wanted.set(`block-${h.id}`, {
+            lng: at.lng,
+            lat: at.lat,
+            kind: 'blocked',
+            title: 'Hill in the way',
+            note: `${Math.ceil(h.analysis.worstObstructionDeficitM)} m too high`,
+          });
+        }
+      }
     }
-  }, [demGrid, backhaul]);
+    for (const [id, m] of feedMarkersRef.current) {
+      if (wanted.has(id)) continue;
+      m.remove();
+      feedMarkersRef.current.delete(id);
+    }
+    for (const [id, w] of wanted) {
+      let m = feedMarkersRef.current.get(id);
+      if (!m) {
+        const el = document.createElement('div');
+        el.className = 'feed-pin';
+        el.dataset.kind = w.kind;
+        el.innerHTML = '<span class="feed-pin-title"></span><span class="feed-pin-note"></span>';
+        m = new maplibregl.Marker({ element: el, anchor: 'top', offset: [0, 10] }).setLngLat([w.lng, w.lat]).addTo(map);
+        feedMarkersRef.current.set(id, m);
+      }
+      m.setLngLat([w.lng, w.lat]);
+      m.getElement().querySelector('.feed-pin-title')!.textContent = w.title;
+      m.getElement().querySelector('.feed-pin-note')!.textContent = w.note;
+    }
+    declutterFnRef.current?.();
+  }, [mapLoaded, feedNetwork, showFeedLinks, backhaulOpen, comparisonMode]);
+
+  // 8d. Frame a tower's whole path, leaving room for the panels around the map
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !fitRequest || fitRequest.points.length === 0) return;
+    const bounds = new maplibregl.LngLatBounds();
+    for (const p of fitRequest.points) bounds.extend(p);
+    const { clientWidth: w, clientHeight: h } = map.getContainer();
+    const st = useSimStore.getState();
+    const wide = w > 900;
+    const presenting = st.appMode === 'lgu';
+    const cam = map.cameraForBounds(bounds, {
+      padding: {
+        top: 130,
+        bottom: presenting ? 270 : wide ? 130 : h * 0.5,
+        left: wide ? (st.backhaulOpen ? Math.min(570, w * 0.42) : 110) : 24,
+        right: wide ? 350 : 24,
+      },
+      bearing: -14,
+      maxZoom: 12.6,
+    });
+    if (cam) map.flyTo({ ...cam, pitch: 46, bearing: -14, duration: 1500, essential: true });
+  }, [fitRequest]);
 
   // 9. Sync Three.js 3D Futuristic Towers, Sector Lobes & Curved-Earth Fresnel Layer
   useEffect(() => {
@@ -1740,9 +1812,6 @@ export function MapViewport() {
       baselineTowers,
       selectedTowerId,
       terrainExaggeration: rfEnv.terrainExaggeration,
-      backhaulVisible: backhaulOpen && backhaul.mode !== 'leo-fiber-compare',
-      primaryLink: backhaulAnalysisPrimary,
-      hop2Link: backhaulAnalysisHop2,
       comparisonMode,
       uiTheme,
     });
@@ -1751,10 +1820,6 @@ export function MapViewport() {
     proposedTowers,
     selectedTowerId,
     rfEnv.terrainExaggeration,
-    backhaulOpen,
-    backhaul.mode,
-    backhaulAnalysisPrimary,
-    backhaulAnalysisHop2,
     comparisonMode,
     uiTheme,
   ]);
@@ -1839,6 +1904,7 @@ export function MapViewport() {
           if (now - lastDragSolve > 90) {
             lastDragSolve = now;
             triggerGpuSolve(192, true);
+            solveFeeds();
           }
         });
 

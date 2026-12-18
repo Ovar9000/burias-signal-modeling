@@ -3,7 +3,6 @@ import {
   CAMERA_PRESETS,
   createSectorPreset,
   createStandardSiteSectors,
-  DONOR_SITE_PRESETS,
   getBandPreset,
   STANDARD_SITE,
   type CameraPreset,
@@ -13,11 +12,11 @@ import type { DemGrid } from '../rf/demLoader';
 import type { CoverageResult, SolverBackend } from '../rf/gpuSolver';
 import type {
   AppMode,
-  BackhaulConfig,
-  BackhaulLinkAnalysis,
   BarangayCoverageScore,
   CarrierName,
   ExistingTowerFeature,
+  FeedNetwork,
+  FeedSettings,
   ProposedTower,
   RadioTech,
   RFEnvironmentConfig,
@@ -107,10 +106,17 @@ export interface SimState {
   // RF environment settings
   rfEnv: RFEnvironmentConfig;
 
-  // Backhaul & Fresnel planner
-  backhaul: BackhaulConfig;
-  backhaulAnalysisPrimary: BackhaulLinkAnalysis | null;
-  backhaulAnalysisHop2: BackhaulLinkAnalysis | null;
+  // Where each tower gets its signal from
+  feedSettings: FeedSettings;
+  feedNetwork: FeedNetwork | null;
+  /** Beam whose ground profile is open, by hop id */
+  selectedHopId: string | null;
+  showFeedLinks: boolean;
+  /** Ask the map to frame these points */
+  fitRequest: { points: [number, number][]; nonce: number } | null;
+
+  // Guided story in Present mode
+  storyStep: number;
 
   // Actions
   setAppMode: (mode: AppMode) => void;
@@ -166,12 +172,17 @@ export interface SimState {
   toggleRadioFilter: (radio: RadioTech) => void;
   toggleVerificationFilter: (status: VerificationStatus) => void;
 
-  setBackhaul: (patch: Partial<BackhaulConfig>) => void;
-  selectDonorPreset: (presetId: string) => void;
-  setBackhaulAnalyses: (
-    primary: BackhaulLinkAnalysis | null,
-    hop2: BackhaulLinkAnalysis | null
-  ) => void;
+  setFeedSettings: (patch: Partial<Omit<FeedSettings, 'sourceByTower'>>) => void;
+  /** Pick a tower's source by id, or null to let it find the best one itself */
+  setTowerSource: (towerId: string, sourceId: string | null) => void;
+  setFeedNetwork: (network: FeedNetwork) => void;
+  setSelectedHop: (hopId: string | null) => void;
+  setShowFeedLinks: (show: boolean) => void;
+  /** Select a tower without opening its settings */
+  focusTower: (id: string) => void;
+  /** Frame the whole path that feeds a tower */
+  showFeedPath: (towerId: string) => void;
+  setStoryStep: (step: number) => void;
 }
 
 /** Standard radio fields shared by every proposed tower (same equipment as the existing sites). */
@@ -198,7 +209,7 @@ const INITIAL_TOWERS: ProposedTower[] = [
     typhoonExposureNote: 'Coastal ridge >140 m AMSL: specify 240 kph (NSCP Zone 1) self-supporting lattice + hot-dip galvanized marine coating.',
     sectors: createStandardSiteSectors('alpha-sec'),
     enabled: true,
-    show3DLobes: true,
+    show3DLobes: false,
     color: '#ffffff',
   },
   {
@@ -217,8 +228,6 @@ const INITIAL_TOWERS: ProposedTower[] = [
     color: '#38d9f5',
   },
 ];
-
-const DEFAULT_DONOR = DONOR_SITE_PRESETS[0]; // Balatan Ridge, Camarines Sur
 
 const HELP_SEEN_KEY = 'burias-help-seen-v1';
 
@@ -243,8 +252,8 @@ const TOWER_COLORS = ['#ffffff', '#d4d4d8', '#e4e4e7', '#a1a1aa', '#f4f4f5', '#f
 export const useSimStore = create<SimState>((set, get) => ({
   appMode: 'engineer',
   uiTheme: 'dark',
-  inspectorPanel: 'tower',
-  leftPanelOpen: true,
+  inspectorPanel: 'none',
+  leftPanelOpen: false,
   backhaulOpen: false,
   scorecardOpen: true,
   methodologyOpen: false,
@@ -300,40 +309,19 @@ export const useSimStore = create<SimState>((set, get) => ({
     dramaticRelief: true,
   },
 
-  backhaul: {
-    mode: 'ptp-microwave',
-    donor: { ...DEFAULT_DONOR },
-    targetTowerId: INITIAL_TOWERS[0].id,
-    receiver: {
-      id: 'rx-san-pascual',
-      name: INITIAL_TOWERS[0].name,
-      lng: INITIAL_TOWERS[0].lng,
-      lat: INITIAL_TOWERS[0].lat,
-      groundElevationM: INITIAL_TOWERS[0].groundElevationM,
-      dishHeightAglM: 42,
-      dishGainDbi: 34,
-      txPowerDbm: 28,
-      cableLossDb: 1.5,
-    },
-    useRepeater: false,
-    repeater: {
-      id: 'rep-burias-ridge',
-      name: 'Burias Central Ridge Repeater (Mt. Engano Crest)',
-      lng: 123.0485,
-      lat: 13.0920,
-      groundElevationM: 285,
-      dishHeightAglM: 35,
-      dishGainDbi: 32,
-      txPowerDbm: 27,
-      cableLossDb: 1.5,
-    },
+  feedSettings: {
     frequencyGHz: 6.0,
     bandwidthMHz: 56,
     kFactor: DEFAULT_K_FACTOR,
     rainCondition: 'clear',
+    sourceDishHeightAglM: 40,
+    sourceByTower: {},
   },
-  backhaulAnalysisPrimary: null,
-  backhaulAnalysisHop2: null,
+  feedNetwork: null,
+  selectedHopId: null,
+  showFeedLinks: true,
+  fitRequest: null,
+  storyStep: 0,
 
   setAppMode: (mode) =>
     set((s) => ({
@@ -342,6 +330,8 @@ export const useSimStore = create<SimState>((set, get) => ({
       leftPanelOpen: mode === 'lgu' ? false : s.leftPanelOpen,
       backhaulOpen: mode === 'lgu' ? false : s.backhaulOpen,
       placementMode: mode === 'lgu' ? false : s.placementMode,
+      comparisonMode: mode === 'lgu' ? s.comparisonMode : 'after',
+      storyStep: 0,
       scorecardOpen: true,
     })),
   setUiTheme: (theme) => set({ uiTheme: theme }),
@@ -350,6 +340,7 @@ export const useSimStore = create<SimState>((set, get) => ({
     set((s) => ({
       inspectorPanel: panel,
       leftPanelOpen: panel !== 'none',
+      backhaulOpen: panel === 'none' ? s.backhaulOpen : false,
       selectedTowerId:
         panel === 'tower' ? (s.selectedTowerId ?? s.proposedTowers[0]?.id ?? null) : s.selectedTowerId,
     })),
@@ -358,7 +349,17 @@ export const useSimStore = create<SimState>((set, get) => ({
       leftPanelOpen: open,
       inspectorPanel: open ? (s.inspectorPanel === 'none' ? 'tower' : s.inspectorPanel) : 'none',
     })),
-  setBackhaulOpen: (open) => set({ backhaulOpen: open }),
+  setBackhaulOpen: (open) => {
+    const s = get();
+    set({
+      backhaulOpen: open,
+      selectedHopId: null,
+      selectedTowerId: s.selectedTowerId ?? s.proposedTowers[0]?.id ?? null,
+      ...(open ? { inspectorPanel: 'none' as const, leftPanelOpen: false, placementMode: false } : {}),
+    });
+    const id = get().selectedTowerId;
+    if (open && id) get().showFeedPath(id);
+  },
   setScorecardOpen: (open) => set({ scorecardOpen: open }),
   setMethodologyOpen: (open) => set({ methodologyOpen: open }),
   setExportOpen: (open) => set({ exportOpen: open }),
@@ -429,7 +430,7 @@ export const useSimStore = create<SimState>((set, get) => ({
             : 'Coastal / lowland site: check storm surge elevation & salt-spray galvanizing.',
         sectors: createStandardSiteSectors(`${id}-s`),
         enabled: true,
-        show3DLobes: true,
+        show3DLobes: false,
         color: TOWER_COLORS[(idx - 1) % TOWER_COLORS.length],
       };
       return {
@@ -437,30 +438,15 @@ export const useSimStore = create<SimState>((set, get) => ({
         selectedTowerId: id,
         inspectorPanel: 'tower',
         leftPanelOpen: true,
+        backhaulOpen: false,
         placementMode: false,
       };
     }),
 
   updateTower: (id, patch) =>
-    set((s) => {
-      const nextTowers = s.proposedTowers.map((t) => (t.id === id ? { ...t, ...patch } : t));
-      const updated = nextTowers.find((t) => t.id === id);
-      // Keep backhaul receiver synced if linked to this tower
-      let nextBackhaul = s.backhaul;
-      if (updated && s.backhaul.targetTowerId === id) {
-        nextBackhaul = {
-          ...s.backhaul,
-          receiver: {
-            ...s.backhaul.receiver,
-            name: updated.name,
-            lng: updated.lng,
-            lat: updated.lat,
-            groundElevationM: updated.groundElevationM,
-          },
-        };
-      }
-      return { proposedTowers: nextTowers, backhaul: nextBackhaul };
-    }),
+    set((s) => ({
+      proposedTowers: s.proposedTowers.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    })),
 
   moveTower: (id, lng, lat, groundElevationM) => {
     get().updateTower(id, {
@@ -494,27 +480,16 @@ export const useSimStore = create<SimState>((set, get) => ({
     set((s) => {
       const remaining = s.proposedTowers.filter((t) => t.id !== id);
       const fallback = remaining[0] ?? null;
-      let nextBackhaul = s.backhaul;
-      if (s.backhaul.targetTowerId === id) {
-        nextBackhaul = fallback
-          ? {
-              ...s.backhaul,
-              targetTowerId: fallback.id,
-              receiver: {
-                ...s.backhaul.receiver,
-                name: fallback.name,
-                lng: fallback.lng,
-                lat: fallback.lat,
-                groundElevationM: fallback.groundElevationM,
-              },
-            }
-          : { ...s.backhaul, targetTowerId: null };
-      }
+      // Forget choices that pointed at or from the removed tower
+      const sourceByTower = Object.fromEntries(
+        Object.entries(s.feedSettings.sourceByTower).filter(([from, to]) => from !== id && to !== id)
+      );
       return {
         proposedTowers: remaining,
         selectedTowerId:
           s.selectedTowerId === id ? (fallback?.id ?? null) : s.selectedTowerId,
-        backhaul: nextBackhaul,
+        feedSettings: { ...s.feedSettings, sourceByTower },
+        selectedHopId: null,
       };
     }),
 
@@ -523,6 +498,7 @@ export const useSimStore = create<SimState>((set, get) => ({
       selectedTowerId: id,
       inspectorPanel: id ? 'tower' : 'none',
       leftPanelOpen: Boolean(id),
+      backhaulOpen: id ? false : s.backhaulOpen,
       placementMode: id ? false : s.placementMode,
     })),
 
@@ -644,35 +620,30 @@ export const useSimStore = create<SimState>((set, get) => ({
       },
     })),
 
-  setBackhaul: (patch) =>
+  setFeedSettings: (patch) => set((s) => ({ feedSettings: { ...s.feedSettings, ...patch } })),
+
+  setTowerSource: (towerId, sourceId) =>
     set((s) => {
-      const next = { ...s.backhaul, ...patch };
-      if (patch.targetTowerId) {
-        const t = s.proposedTowers.find((x) => x.id === patch.targetTowerId);
-        if (t) {
-          next.receiver = {
-            ...next.receiver,
-            name: t.name,
-            lng: t.lng,
-            lat: t.lat,
-            groundElevationM: t.groundElevationM,
-          };
-        }
-      }
-      return { backhaul: next };
+      const sourceByTower = { ...s.feedSettings.sourceByTower };
+      if (sourceId) sourceByTower[towerId] = sourceId;
+      else delete sourceByTower[towerId];
+      return { feedSettings: { ...s.feedSettings, sourceByTower }, selectedHopId: null };
     }),
 
-  selectDonorPreset: (presetId) => {
-    const preset = DONOR_SITE_PRESETS.find((d) => d.id === presetId);
-    if (!preset) return;
-    set((s) => ({
-      backhaul: {
-        ...s.backhaul,
-        donor: { ...preset },
-      },
-    }));
+  setFeedNetwork: (network) => set({ feedNetwork: network }),
+  setSelectedHop: (hopId) => set({ selectedHopId: hopId }),
+  setShowFeedLinks: (show) => set({ showFeedLinks: show }),
+  focusTower: (id) => set({ selectedTowerId: id, selectedHopId: null }),
+
+  showFeedPath: (towerId) => {
+    const feed = get().feedNetwork?.feeds[towerId];
+    if (!feed) return;
+    const points = feed.hops.flatMap((h): [number, number][] => [
+      [h.from.lng, h.from.lat],
+      [h.to.lng, h.to.lat],
+    ]);
+    set({ fitRequest: { points, nonce: Date.now() } });
   },
 
-  setBackhaulAnalyses: (primary, hop2) =>
-    set({ backhaulAnalysisPrimary: primary, backhaulAnalysisHop2: hop2 }),
+  setStoryStep: (step) => set({ storyStep: step }),
 }));

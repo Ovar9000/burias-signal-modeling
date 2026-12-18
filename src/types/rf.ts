@@ -236,18 +236,3 @@ export interface BenchmarkCheckResult {
   passed: boolean;
   formulaRef: string;
 }
-
-export type BackhaulMode = 'ptp-microwave' | 'multi-hop' | 'leo-fiber-compare';
-
-export interface BackhaulConfig {
-  mode: BackhaulMode;
-  donor: BackhaulEndpoint;
-  targetTowerId: string | null;
-  receiver: BackhaulEndpoint;
-  useRepeater: boolean;
-  repeater: BackhaulEndpoint;
-  frequencyGHz: number;
-  bandwidthMHz: number;
-  kFactor: number;
-  rainCondition: RainConditionId;
-}

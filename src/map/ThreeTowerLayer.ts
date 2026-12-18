@@ -2,16 +2,14 @@ import * as maplibregl from 'maplibre-gl';
 import * as THREE from 'three';
 import { BURIAS_CENTER } from '../rf/constants';
 import { transientDragState } from '../store/useSimStore';
-import type { BackhaulLinkAnalysis, ProposedTower, SectorAntenna } from '../types/rf';
+import type { FeedNetwork, ProposedTower, SectorAntenna } from '../types/rf';
+import { drawnMastHeightM, drawnSpireHeightM, FeedLinks, type FeedLinkOptions } from './feedLinks';
 
 interface SceneSyncPayload {
   towers: ProposedTower[];
   baselineTowers?: ProposedTower[];
   selectedTowerId: string | null;
   terrainExaggeration: number;
-  backhaulVisible: boolean;
-  primaryLink: BackhaulLinkAnalysis | null;
-  hop2Link: BackhaulLinkAnalysis | null;
   comparisonMode?: 'after' | 'before' | 'split';
   uiTheme?: 'dark' | 'light';
 }
@@ -58,7 +56,7 @@ function createStrut(
  * Three.js 3D Custom Layer synchronized to MapLibre GL JS v6's projection matrix.
  * Renders sculptural futuristic telecom spires (Exo-Truss, Aero-Monolith, Sky-Needle),
  * angled phased-array 5G/LTE sector blades, holographic radiation field envelopes,
- * animated telemetry ground reticles, and curved-Earth First Fresnel Zone (F1) beams.
+ * animated telemetry ground reticles, and the dish beams that feed each tower.
  */
 export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   readonly id = 'three-rf-3d-layer';
@@ -73,7 +71,9 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   private towerGroup = new THREE.Group();
   private baselineGroup = new THREE.Group();
   private lobeGroup = new THREE.Group();
-  private fresnelGroup = new THREE.Group();
+  private feedMastGroup = new THREE.Group();
+  private feedLinks = new FeedLinks((lng, lat, altM) => this.lngLatAltToLocal(lng, lat, altM));
+  private lastFeed: { network: FeedNetwork; opts: FeedLinkOptions } | null = null;
 
   private pulseRings: AnimatedPulseRing[] = [];
   private spinRings: AnimatedSpinRing[] = [];
@@ -117,7 +117,8 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       this.baselineGroup,
       this.towerGroup,
       this.lobeGroup,
-      this.fresnelGroup
+      this.feedMastGroup,
+      this.feedLinks.group
     );
   }
 
@@ -132,11 +133,12 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     if (this.lastPayload) {
       this.syncScene(this.lastPayload);
     }
+    if (this.lastFeed) this.syncFeed(this.lastFeed.network, this.lastFeed.opts);
 
     if (!this.reducedMotion) {
       const tick = (now: number) => {
         this.animRafId = window.requestAnimationFrame(tick);
-        if (document.visibilityState === 'visible' && this.pulseRings.length > 0) {
+        if (document.visibilityState === 'visible' && (this.pulseRings.length > 0 || this.feedLinks.active)) {
           // Smooth ~30 fps pulse repaint synced cleanly to display vsync (no setInterval drift)
           if (now - this.lastAnimRepaintMs >= 30) {
             this.lastAnimRepaintMs = now;
@@ -156,7 +158,8 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     this.clearGroup(this.baselineGroup);
     this.clearGroup(this.towerGroup);
     this.clearGroup(this.lobeGroup);
-    this.clearGroup(this.fresnelGroup);
+    this.clearGroup(this.feedMastGroup);
+    this.clearGroup(this.feedLinks.group);
     this.towerGroupsById.clear();
     this.lobeGroupsByTowerId.clear();
     this.pulseRings = [];
@@ -218,7 +221,6 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     this.clearGroup(this.baselineGroup);
     this.clearGroup(this.towerGroup);
     this.clearGroup(this.lobeGroup);
-    this.clearGroup(this.fresnelGroup);
     this.towerGroupsById.clear();
     this.lobeGroupsByTowerId.clear();
     this.pulseRings = [];
@@ -233,9 +235,9 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     if (payload.baselineTowers) {
       for (const baseTower of payload.baselineTowers) {
         const baseAlt = baseTower.groundElevationM * exag;
-        const visualH = Math.max(baseTower.heightAglM * Math.max(exag, 1.0) * 3.1, 105);
+        const visualH = drawnMastHeightM(baseTower.heightAglM, exag);
         const pos = this.lngLatAltToLocal(baseTower.lng, baseTower.lat, baseAlt);
-        this.buildBaselineMicroMast(pos, visualH, baseTower.color);
+        this.buildBaselineMicroMast(pos, visualH, baseTower.color, this.baselineGroup);
       }
     }
 
@@ -250,7 +252,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
 
       const baseAlt = groundM * exag;
       // Generous architectural scale so futuristic spires command the 3D island silhouette
-      const visualMastH = Math.max(tower.heightAglM * Math.max(exag, 1.0) * 4.4, 170);
+      const visualMastH = drawnSpireHeightM(tower.heightAglM, exag);
       const basePos = this.lngLatAltToLocal(lng, lat, baseAlt);
       const isSelected = tower.id === payload.selectedTowerId;
 
@@ -275,15 +277,29 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       }
     });
 
-    if (payload.backhaulVisible) {
-      if (payload.primaryLink) {
-        this.buildFresnelLink(payload.primaryLink, exag);
-      }
-      if (payload.hop2Link) {
-        this.buildFresnelLink(payload.hop2Link, exag);
-      }
-    }
+    this.map?.triggerRepaint();
+  }
 
+  /** Redraw the beams and their masts only. Cheap enough to run while a tower is being dragged. */
+  syncFeed(network: FeedNetwork | null, opts: FeedLinkOptions): void {
+    this.lastFeed = network ? { network, opts } : null;
+    this.clearGroup(this.feedMastGroup);
+    this.clearGroup(this.feedLinks.group);
+    if (network) {
+      const shown = new Set(
+        network.hops.filter((h) => !opts.existingOnly || h.assumed).flatMap((h) => [h.from.id, h.to.id])
+      );
+      for (const n of network.nodes) {
+        if (!shown.has(n.id) || (n.kind !== 'source' && n.kind !== 'relay')) continue;
+        this.buildBaselineMicroMast(
+          this.lngLatAltToLocal(n.lng, n.lat, n.groundElevationM * opts.exaggeration),
+          drawnMastHeightM(n.dishHeightAglM, opts.exaggeration),
+          '#58dcf2',
+          this.feedMastGroup
+        );
+      }
+      this.feedLinks.sync(network, opts);
+    }
     this.map?.triggerRepaint();
   }
 
@@ -291,7 +307,12 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
    * Compact existing town tower (industrial red/white lattice mast with carrier ring)
    * so all 3 real inland Poblacion masts are clearly visible alongside the taller futuristic spires.
    */
-  private buildBaselineMicroMast(basePos: THREE.Vector3, mastH: number, accentHex = '#94a3b8'): void {
+  private buildBaselineMicroMast(
+    basePos: THREE.Vector3,
+    mastH: number,
+    accentHex: string,
+    parent: THREE.Group
+  ): void {
     const group = new THREE.Group();
     group.position.copy(basePos);
 
@@ -366,7 +387,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     tip.position.z = mastH + 6;
     group.add(tip);
 
-    this.baselineGroup.add(group);
+    parent.add(group);
   }
 
   /**
@@ -902,101 +923,14 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     }
   }
 
-  /**
-   * 3D Line-of-Sight ray + Curved-Earth First Fresnel Zone (F1) Ellipsoid
-   * colored by clearance zone: Green >= 60% F1, Amber 0..60% F1, Red < 0 (blocked).
-   */
-  private buildFresnelLink(link: BackhaulLinkAnalysis, exag: number): void {
-    const samples = link.samples;
-    if (samples.length < 3) return;
-
-    const losPoints: THREE.Vector3[] = [];
-    const ringSides = 16;
-    const positions: number[] = [];
-    const colors: number[] = [];
-    const indices: number[] = [];
-
-    const colGreen = new THREE.Color(0x2ec476);
-    const colAmber = new THREE.Color(0xecc23a);
-    const colRed = new THREE.Color(0xd9454e);
-
-    const visualRadiusScale = Math.max(exag * 5.0, 6.0);
-
-    for (let i = 0; i < samples.length; i++) {
-      const s = samples[i];
-      const altM = (s.losHeightM - s.earthBulgeM) * exag;
-      const pt = this.lngLatAltToLocal(s.lng, s.lat, Math.max(altM, 0));
-      losPoints.push(pt);
-    }
-
-    for (let i = 0; i < samples.length; i++) {
-      const s = samples[i];
-      const center = losPoints[i];
-      const prev = losPoints[Math.max(0, i - 1)];
-      const next = losPoints[Math.min(samples.length - 1, i + 1)];
-      const tangent = new THREE.Vector3().subVectors(next, prev).normalize();
-      const up = new THREE.Vector3(0, 0, 1);
-      const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
-      const orthoUp = new THREE.Vector3().crossVectors(right, tangent).normalize();
-
-      const radius = s.fresnelRadiusM * visualRadiusScale;
-      const segColor =
-        s.clearanceRatio >= 0.6
-          ? colGreen
-          : s.clearanceRatio >= 0
-          ? colAmber
-          : colRed;
-
-      for (let j = 0; j < ringSides; j++) {
-        const ang = (j / ringSides) * Math.PI * 2;
-        const offset = new THREE.Vector3()
-          .addScaledVector(right, Math.cos(ang) * radius)
-          .addScaledVector(orthoUp, Math.sin(ang) * radius);
-        positions.push(center.x + offset.x, center.y + offset.y, center.z + offset.z);
-        colors.push(segColor.r, segColor.g, segColor.b);
-      }
-    }
-
-    for (let i = 0; i < samples.length - 1; i++) {
-      for (let j = 0; j < ringSides; j++) {
-        const nextJ = (j + 1) % ringSides;
-        const a = i * ringSides + j;
-        const b = i * ringSides + nextJ;
-        const c = (i + 1) * ringSides + j;
-        const d = (i + 1) * ringSides + nextJ;
-        indices.push(a, b, d, a, d, c);
-      }
-    }
-
-    const f1Geo = new THREE.BufferGeometry();
-    f1Geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    f1Geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    f1Geo.setIndex(indices);
-    f1Geo.computeVertexNormals();
-
-    const f1Mat = new THREE.MeshBasicMaterial({
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.30,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    this.fresnelGroup.add(new THREE.Mesh(f1Geo, f1Mat));
-
-    // Crisp LOS core beam line
-    const lineGeo = new THREE.BufferGeometry().setFromPoints(losPoints);
-    const coreColor =
-      link.status === 'clear' ? 0x38d9f5 : link.status === 'marginal' ? 0xf0be56 : 0xf87171;
-    const lineMat = new THREE.LineBasicMaterial({
-      color: coreColor,
-      transparent: true,
-      opacity: 0.96,
-    });
-    this.fresnelGroup.add(new THREE.Line(lineGeo, lineMat));
-  }
-
   render(gl: WebGL2RenderingContext, options: maplibregl.CustomRenderMethodInput): void {
     if (!this.renderer || !options.defaultProjectionData?.mainMatrix) return;
+
+    this.feedLinks.tick(
+      this.reducedMotion ? 0 : performance.now() * 0.001,
+      gl.drawingBufferWidth,
+      gl.drawingBufferHeight
+    );
 
     // Subtle real-time futuristic telemetry animations
     if (!this.reducedMotion) {

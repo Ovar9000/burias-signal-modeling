@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, FileCode2, FileText, Printer, X } from 'lucide-react';
 import { runGoldenBenchmarks } from '../rf/verification';
 import { useSimStore } from '../store/useSimStore';
+import { describeFeed, FEED_STATUS, formatSpeed, shortTowerName } from '../ui/feedText';
 
 export function ExportPanel() {
   const open = useSimStore((s) => s.exportOpen);
   const setOpen = useSimStore((s) => s.setExportOpen);
   const proposedTowers = useSimStore((s) => s.proposedTowers);
   const rfEnv = useSimStore((s) => s.rfEnv);
-  const backhaul = useSimStore((s) => s.backhaul);
-  const primaryLink = useSimStore((s) => s.backhaulAnalysisPrimary);
+  const feedSettings = useSimStore((s) => s.feedSettings);
+  const feedNetwork = useSimStore((s) => s.feedNetwork);
   const scoresAfter = useSimStore((s) => s.barangayScoresAfter);
   const scoresBefore = useSimStore((s) => s.barangayScoresBefore);
 
@@ -66,14 +67,14 @@ export function ExportPanel() {
   const handlePngExport = async () => {
     const dataUrl = await window.__captureBuriasMapPng?.();
     if (!dataUrl) {
-      setStatusMsg('Map canvas is not ready yet.');
+      setStatusMsg('The map is still loading. Try again in a moment.');
       return;
     }
     const a = document.createElement('a');
     a.href = dataUrl;
     a.download = `burias-rf-snapshot-${new Date().toISOString().slice(0, 10)}.png`;
     a.click();
-    setStatusMsg('Exported 3D map PNG snapshot.');
+    setStatusMsg('Picture saved.');
   };
 
   const buildMarkdownBrief = (): string => {
@@ -103,19 +104,27 @@ export function ExportPanel() {
         return `| ${s.barangay.name} | ${s.barangay.municipality} | ${befPct}% | **${aftPct}%** (+${aftPct - befPct}%) | ${s.strongPct}% | ${s.usablePct}% | ${s.deadPct}% |`;
       }),
       '',
-      '## 3. Microwave Backhaul Assessment',
-      primaryLink
-        ? [
-            `- **Link:** ${backhaul.donor.name} → ${backhaul.receiver.name}`,
-            `- **Distance:** ${primaryLink.distanceKm.toFixed(2)} km | **Band:** ${backhaul.frequencyGHz} GHz | **k-factor:** ${backhaul.kFactor.toFixed(2)}`,
-            `- **Clearance Status:** ${primaryLink.status.toUpperCase()} (Min F1 Ratio: ${(primaryLink.minClearanceRatio * 100).toFixed(0)}%)`,
-            `- **FSPL / Diffraction / Rain Fade:** ${primaryLink.fsplDb.toFixed(1)} dB / ${primaryLink.diffractionLossDb.toFixed(1)} dB / ${primaryLink.rainFadeDb.toFixed(1)} dB`,
-            `- **Received Signal Level:** ${primaryLink.receivedSignalDbm.toFixed(1)} dBm (Fade Margin: ${primaryLink.fadeMarginDb.toFixed(1)} dB)`,
-            `- **Est. Throughput:** ${primaryLink.estimatedThroughputMbps[0]}–${primaryLink.estimatedThroughputMbps[1]} Mbps (${primaryLink.modulationSummary})`,
-            `- **Recommended Minimum Dish Heights AGL:** Donor ${primaryLink.recommendedDonorAglM} m / Receiver ${primaryLink.recommendedReceiverAglM} m`,
-          ].join('\n')
-        : '- Backhaul link analysis pending DEM load.',
+      '## 3. Where Each Tower Gets Its Signal From',
+      `${feedSettings.frequencyGHz} GHz dish links, k-factor ${feedSettings.kFactor.toFixed(2)}, weather: ${feedSettings.rainCondition}. Routes of towers already on air are likely routes, not confirmed by their operators. Sharing a town tower needs its operator's agreement.`,
       '',
+      ...proposedTowers.flatMap((t) => {
+        const feed = feedNetwork?.feeds[t.id];
+        if (!feed) return [];
+        return [
+          `### ${t.name}`,
+          describeFeed(feed, shortTowerName(t.name)),
+          '',
+          '| Beam | Distance | Result | Least clearance (of F1) | Received | Fade margin |',
+          '|---|---|---|---|---|---|',
+          ...feed.hops.map(
+            ({ from, to, analysis: a, assumed }) =>
+              `| ${from.name} → ${to.name}${assumed ? ' (likely route)' : ''} | ${a.distanceKm.toFixed(1)} km | ${FEED_STATUS[a.status].label} | ${(a.minClearanceRatio * 100).toFixed(0)}% | ${a.receivedSignalDbm.toFixed(1)} dBm | ${a.fadeMarginDb.toFixed(1)} dB |`
+          ),
+          '',
+          `Speed the whole path can carry: ${formatSpeed(feed.throughputMbps)}`,
+          '',
+        ];
+      }),
       '## 4. Physics Verification Audit',
       `All Golden Benchmarks Passed: **${checks.every((c) => c.passed) ? 'YES' : 'NO'}** (${checks.filter((c) => c.passed).length}/${checks.length})`,
     ];
@@ -128,7 +137,7 @@ export function ExportPanel() {
       `san-pascual-lgu-site-brief-${new Date().toISOString().slice(0, 10)}.md`,
       'text/markdown;charset=utf-8'
     );
-    setStatusMsg('Downloaded LGU Site Brief (.md).');
+    setStatusMsg('Site brief saved.');
   };
 
   const handleJsonExport = () => {
@@ -136,19 +145,28 @@ export function ExportPanel() {
       generatedAt: new Date().toISOString(),
       rfEnvironment: rfEnv,
       proposedTowers,
-      backhaul,
-      backhaulAnalysis: primaryLink
-        ? {
-            distanceKm: primaryLink.distanceKm,
-            status: primaryLink.status,
-            fsplDb: primaryLink.fsplDb,
-            diffractionLossDb: primaryLink.diffractionLossDb,
-            rainFadeDb: primaryLink.rainFadeDb,
-            receivedSignalDbm: primaryLink.receivedSignalDbm,
-            fadeMarginDb: primaryLink.fadeMarginDb,
-            estimatedThroughputMbps: primaryLink.estimatedThroughputMbps,
-          }
-        : null,
+      signalSources: {
+        settings: feedSettings,
+        towers: Object.values(feedNetwork?.feeds ?? {}).map((f) => ({
+          towerId: f.towerId,
+          status: f.status,
+          throughputMbps: f.throughputMbps,
+          availabilityPct: f.availabilityPct,
+          hops: f.hops.map(({ from, to, analysis: a, assumed }) => ({
+            from: { name: from.name, kind: from.kind, lng: from.lng, lat: from.lat, dishHeightAglM: from.dishHeightAglM },
+            to: { name: to.name, kind: to.kind, lng: to.lng, lat: to.lat, dishHeightAglM: to.dishHeightAglM },
+            assumed,
+            distanceKm: a.distanceKm,
+            status: a.status,
+            minClearanceRatio: a.minClearanceRatio,
+            fsplDb: a.fsplDb,
+            diffractionLossDb: a.diffractionLossDb,
+            rainFadeDb: a.rainFadeDb,
+            receivedSignalDbm: a.receivedSignalDbm,
+            fadeMarginDb: a.fadeMarginDb,
+          })),
+        })),
+      },
       barangayScorecard: scoresAfter.map((s) => ({
         barangay: s.barangay.name,
         municipality: s.barangay.municipality,
@@ -163,7 +181,7 @@ export function ExportPanel() {
       `burias-rf-scenario-${new Date().toISOString().slice(0, 10)}.json`,
       'application/json'
     );
-    setStatusMsg('Downloaded scenario (.json).');
+    setStatusMsg('Scenario data saved.');
   };
 
   return (
@@ -174,14 +192,14 @@ export function ExportPanel() {
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div className="px-5 py-3.5 border-b border-[var(--glass-border)] flex items-center justify-between">
-        <h1 id="export-dialog-title" className="text-[13px] font-semibold text-[var(--ink-primary)]">
-          Export Presentation &amp; Site Brief
+        <h1 id="export-dialog-title" className="chart-title text-[16px] font-semibold text-[var(--ink-primary)]">
+          Save a picture or report
         </h1>
         <button
           type="button"
           onClick={() => dialogRef.current?.close()}
           aria-label="Close export dialog"
-          className="p-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+          className="p-1 rounded-[7px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
@@ -191,26 +209,26 @@ export function ExportPanel() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <ExportCard
             icon={<Camera className="w-4 h-4" />}
-            title="3D Snapshot (PNG)"
-            desc="Current map, heatmap & masts"
+            title="Picture of the map"
+            desc="PNG of the current view"
             onClick={handlePngExport}
           />
           <ExportCard
             icon={<FileText className="w-4 h-4" />}
-            title="LGU Site Brief (.md)"
-            desc="Barangay table & backhaul"
+            title="Site brief"
+            desc="Towers, places and signal sources"
             onClick={handleMarkdownExport}
           />
           <ExportCard
             icon={<FileCode2 className="w-4 h-4" />}
-            title="Scenario JSON"
-            desc="Reproducible RF state"
+            title="Scenario data"
+            desc="JSON file for engineers"
             onClick={handleJsonExport}
           />
           <ExportCard
             icon={<Printer className="w-4 h-4" />}
-            title="Printable Appendix"
-            desc="Formatted study PDF view"
+            title="Method, to print"
+            desc="How the prediction works"
             onClick={() => {
               dialogRef.current?.close();
               useSimStore.getState().setMethodologyOpen(true);
@@ -220,7 +238,7 @@ export function ExportPanel() {
         </div>
 
         {statusMsg && (
-          <div className="px-3 py-2 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-400 text-[11px]">
+          <div className="px-3 py-2 rounded-[7px] bg-[var(--glass-surface-hover)] text-[var(--ink-primary)] text-[12px]">
             {statusMsg}
           </div>
         )}
@@ -240,7 +258,7 @@ function ExportCard(props: {
     <button
       type="button"
       onClick={onClick}
-      className="flex items-start gap-2.5 p-3 rounded-xl bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] border border-[var(--glass-border)] hover:border-[var(--glass-border-strong)] text-left cursor-pointer spatial-transition"
+      className="flex items-start gap-2.5 p-3 rounded-[10px] bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] border border-[var(--glass-border)] hover:border-[var(--glass-border-strong)] text-left cursor-pointer spatial-transition"
     >
       <div className="mt-0.5 text-[var(--ink-primary)] shrink-0">{icon}</div>
       <div>

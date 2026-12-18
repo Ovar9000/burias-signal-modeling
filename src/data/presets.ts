@@ -1,5 +1,4 @@
 import type {
-  BackhaulEndpoint,
   RFBandPreset,
   SectorAntenna,
   SectorPresetType,
@@ -258,72 +257,6 @@ export function createSectorPreset(
       ];
   }
 }
-
-export interface DonorSitePreset extends BackhaulEndpoint {
-  region: string;
-  approxDistanceFromSanPascualKm: number;
-  notes: string;
-}
-
-/** Curated mainland & island elevated microwave donor ridges around Burias Pass */
-export const DONOR_SITE_PRESETS: DonorSitePreset[] = [
-  {
-    id: 'donor-balatan',
-    name: 'Balatan Ridge (Camarines Sur)',
-    region: 'Bicol Mainland (NE across Burias Pass)',
-    lng: 123.2404,
-    lat: 13.3169,
-    groundElevationM: 185,
-    dishHeightAglM: 45,
-    dishGainDbi: 34,
-    txPowerDbm: 28,
-    cableLossDb: 1.5,
-    approxDistanceFromSanPascualKm: 35,
-    notes: 'Primary Bicol fiber-fed donor ridge (~35 km NE across Burias Pass); clear over-water path to northern Burias peaks.',
-  },
-  {
-    id: 'donor-san-andres',
-    name: 'San Andres Coastal Ridge (Quezon)',
-    region: 'Bondoc Peninsula (NW across Ragay Gulf)',
-    lng: 122.6761,
-    lat: 13.3231,
-    groundElevationM: 140,
-    dishHeightAglM: 45,
-    dishGainDbi: 34,
-    txPowerDbm: 28,
-    cableLossDb: 1.5,
-    approxDistanceFromSanPascualKm: 39,
-    notes: 'Alternate Luzon Bondoc Peninsula donor (~39 km NW); useful for route diversity during Bicol power/fiber outages.',
-  },
-  {
-    id: 'donor-pasacao',
-    name: 'Pasacao Hilltop (Camarines Sur)',
-    region: 'Ragay Gulf North Coast (N)',
-    lng: 123.0419,
-    lat: 13.5103,
-    groundElevationM: 165,
-    dishHeightAglM: 50,
-    dishGainDbi: 35,
-    txPowerDbm: 30,
-    cableLossDb: 1.5,
-    approxDistanceFromSanPascualKm: 43,
-    notes: 'High-capacity Bicol backbone corridor (~43 km N); requires 6 GHz licensed dish and elevated Burias ridge receiver.',
-  },
-  {
-    id: 'donor-claveria',
-    name: 'Claveria Ridge (Southern Burias)',
-    region: 'Burias Island Intra-Island Relay (SE)',
-    lng: 123.2457,
-    lat: 12.9029,
-    groundElevationM: 120,
-    dishHeightAglM: 45,
-    dishGainDbi: 32,
-    txPowerDbm: 27,
-    cableLossDb: 1.5,
-    approxDistanceFromSanPascualKm: 38,
-    notes: 'Intra-island microwave cascade (~38 km SE); often obstructed by central Burias spine without a ridge repeater.',
-  },
-];
 
 export interface FeedSitePreset {
   id: string;
