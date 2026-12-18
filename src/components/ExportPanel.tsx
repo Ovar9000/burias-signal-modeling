@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, FileCode2, FileText, Printer, X } from 'lucide-react';
 import { runGoldenBenchmarks } from '../rf/verification';
 import { useSimStore } from '../store/useSimStore';
+import { coverageSummary } from '../ui/coverageSummary';
 import { describeFeed, FEED_STATUS, formatSpeed, shortTowerName } from '../ui/feedText';
+import { describeBusyHour, formatPeople } from '../ui/servedText';
 
 export function ExportPanel() {
   const open = useSimStore((s) => s.exportOpen);
@@ -12,8 +14,6 @@ export function ExportPanel() {
   const feedSettings = useSimStore((s) => s.feedSettings);
   const feedNetwork = useSimStore((s) => s.feedNetwork);
   const served = useSimStore((s) => s.populationServed);
-  const scoresAfter = served?.scoresAfter ?? [];
-  const scoresBefore = served?.scoresBefore ?? [];
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -79,7 +79,7 @@ export function ExportPanel() {
   };
 
   const buildMarkdownBrief = (): string => {
-    const beforeMap = new Map(scoresBefore.map((b) => [b.barangay.id, b]));
+    const summary = served && coverageSummary(served);
     const checks = runGoldenBenchmarks();
     const lines: string[] = [
       '# LGU Site Evaluation Brief — Burias Island Cellular & Backhaul Study',
@@ -95,17 +95,35 @@ export function ExportPanel() {
           `| ${t.name} | ${t.lat.toFixed(5)}° N, ${t.lng.toFixed(5)}° E | ${t.groundElevationM} m | ${t.heightAglM} m (${t.structureType}) | ${t.frequencyMHz} MHz | ${t.txPowerDbm} dBm | ${t.sectors.filter((s) => s.enabled).length} active |`
       ),
       '',
-      '## 2. Barangay Coverage Scorecard (Before vs. After)',
-      '| Barangay | Municipality | Before Usable+ | After Usable+ | Strong (> -82) | Usable (-82..-100) | Dead (< -110) |',
-      '|---|---|---|---|---|---|---|',
-      ...scoresAfter.map((s) => {
-        const bef = beforeMap.get(s.barangay.id);
-        const befPct = bef ? bef.strongPct + bef.usablePct : 0;
-        const aftPct = s.strongPct + s.usablePct;
-        return `| ${s.barangay.name} | ${s.barangay.municipality} | ${befPct}% | **${aftPct}%** (+${aftPct - befPct}%) | ${s.strongPct}% | ${s.usablePct}% | ${s.deadPct}% |`;
+      '## 2. People Served by Each Tower',
+      'Each person is counted once, at the tower with the strongest usable signal where they live (2020 census). Served means within usable signal, whether or not they own a phone.',
+      '',
+      '| Tower | People served | No usable signal today | With strong signal | Within reach | Mainly in |',
+      '|---|---|---|---|---|---|',
+      ...(served?.sites.map(
+        (s) =>
+          `| ${s.name}${s.existing ? ' (on air)' : ''} | ${formatPeople(s.serves)} | ${formatPeople(s.newlyServed)} | ${formatPeople(s.strong)} | ${formatPeople(s.reach)} | ${s.places.slice(0, 3).map((p) => `${p.name} (${formatPeople(p.people)})`).join(', ')} |`
+      ) ?? []),
+      '',
+      ...proposedTowers.flatMap((t) => {
+        const site = served?.sites.find((s) => s.siteId === t.id);
+        const text = site && describeBusyHour(site, t);
+        return text ? [`- **${shortTowerName(t.name)}:** ${text}`] : [];
       }),
       '',
-      '## 3. Where Each Tower Gets Its Signal From',
+      `${formatPeople(served?.outsidePeople ?? 0)} people in the south of Claveria live past the edge of the signal map and are not counted.`,
+      '',
+      '## 3. People With Usable Signal, by Barangay',
+      `San Pascual: ${summary?.before ?? 0}% today, **${summary?.after ?? 0}%** with the new towers.`,
+      '',
+      '| Barangay | Municipality | People | Today | With new towers | Strong (> -82 dBm) | Usable (-82 to -100) | None (< -110) |',
+      '|---|---|---|---|---|---|---|---|',
+      ...(served?.scoresAfter.map((s, i) => {
+        const row = summary!.rows[i];
+        return `| ${s.barangay.name} | ${s.barangay.municipality} | ${s.people.toLocaleString('en-US')} | ${row.before}% | **${row.after}%** (+${row.gain}) | ${s.strongPct}% | ${s.usablePct}% | ${s.deadPct}% |`;
+      }) ?? []),
+      '',
+      '## 4. Where Each Tower Gets Its Signal From',
       `${feedSettings.frequencyGHz} GHz dish links, k-factor ${feedSettings.kFactor.toFixed(2)}, weather: ${feedSettings.rainCondition}. Routes of towers already on air are likely routes, not confirmed by their operators. Sharing a town tower needs its operator's agreement.`,
       '',
       ...proposedTowers.flatMap((t) => {
@@ -126,7 +144,7 @@ export function ExportPanel() {
           '',
         ];
       }),
-      '## 4. Physics Verification Audit',
+      '## 5. Physics Verification Audit',
       `All Golden Benchmarks Passed: **${checks.every((c) => c.passed) ? 'YES' : 'NO'}** (${checks.filter((c) => c.passed).length}/${checks.length})`,
     ];
     return lines.join('\n');
@@ -168,9 +186,16 @@ export function ExportPanel() {
           })),
         })),
       },
-      barangayScorecard: scoresAfter.map((s) => ({
+      populationServed: {
+        census: 'PSA 2020',
+        outsideMapPeople: served?.outsidePeople ?? 0,
+        sites: served?.sites ?? [],
+      },
+      barangayScorecard: (served?.scoresAfter ?? []).map((s) => ({
         barangay: s.barangay.name,
         municipality: s.barangay.municipality,
+        people: s.people,
+        usablePeople: s.usablePeople,
         strongPct: s.strongPct,
         usablePct: s.usablePct,
         outdoorPct: s.outdoorPct,
