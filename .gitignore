@@ -9,6 +9,7 @@ dist/
 .env
 .env.*
 .claude/
+.vercel/
 
 # editor / OS
 .vscode/
