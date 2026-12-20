@@ -23,9 +23,9 @@ This document serves as both an **engineering audit** to detect silent shader/ma
 - **Estimated vs. Verified Distinction:** Every crowdsourced/baseline record is explicitly badged **`Estimated`** in popups and filters. Users can drag-and-drop official NTC or telco **CSV, KML, or GeoJSON** files directly into the app (`src/map/towerImporter.ts`), which are highlighted in gold and badged **`Verified`**.
 
 ### 1.3 Parallel GPU RF Compute Architecture
-- **Primary Engine:** Isolated offscreen **WebGPU Compute Shader** (`src/rf/shaders/rfCompute.wgsl`) raymarching the `1536 × 1536` DEM buffer with about one terrain sample every 50 m along each tower-to-pixel path (16 to 160 samples) without stalling MapLibre GL JS v6's 3D terrain rendering context.
+- **Primary Engine:** Isolated offscreen **WebGPU Compute Shader** (`src/rf/shaders/rfCompute.wgsl`) raymarching the island elevation grid with about one terrain sample every 25 m along each tower-to-pixel path (16 to 280 samples at the default detail, see 3.6) without stalling MapLibre GL JS v6's 3D terrain rendering context.
 - **Automatic Fallback:** Offscreen **WebGL2 Fragment Shader** (`src/rf/shaders/rfFallback.glsl.ts`) executing identical equations on the same sample grid (checked in-browser: mean difference 0.01 dB from WebGPU, 0.02 dB from the CPU reference) and encoding RSRP to 16-bit normalized channels for older laptops, Linux machines, and Intel Macs.
-- **Interactive Responsiveness:** Coarse `128 × 128` GPU pass while dragging towers; full `300 × 300` refinement on release.
+- **Interactive Responsiveness:** Coarse `192 × 192` GPU pass while dragging towers; full `1024 × 1024` solve on release.
 
 ---
 
@@ -167,7 +167,7 @@ The signal map itself did not change. Only who is counted, and where, did.
 
 **Busy hour** (`busyHourPeople`). One antenna in 20 MHz gives its users about 20.5 Mbps together when busy (NGMN, *Guidelines for LTE Backhaul Traffic Estimation*, 2011, table 1). Planning 50 kbps per phone user at the busiest hour (Elnashar, *Practical Aspects of LTE Network Design and Deployment*, section V) that is 410 users; the same paper's own method (33 Mbps, 70% loading, 20% peak margin) gives 385. With 91% of residents on a smartphone (Nielsen rural survey, 2025, people aged 10 and over, so high for a whole population) one antenna has room for about 450 residents. 5G is treated as no more efficient than 4G. Not shown for towers already on air, whose equipment is unknown.
 
-**How far to trust the numbers** (default plan, 640 px, CPU solver)
+**How far to trust the numbers** (default plan, 640 px, CPU solver; worked out before revisions (e) and (f), see 3.6 for the current figures)
 
 | Case | San Pascual today → new | More people served | Site Alpha | Site Bravo |
 |---|---|---|---|---|
@@ -196,6 +196,28 @@ Five under-the-hood physics, capacity, and solver-performance upgrades (all in e
 3. **Geometry-aware coconut canopy attenuation (ITU-R P.833-10):** Replaces flat island-wide foliage constants with slant-path maximum-attenuation loss driven by canopy height (`5 / 12 / 18 m`) and receiver arrival angle $\alpha$ — steep look-down from ridges passes through less canopy than grazing valley paths.
 4. **SINR-, sector-load-, indoor-, and backhaul-aware people served (`src/rf/servedPopulation.ts`):** Tracks steady-indoor headcount (`>= -88 dBm` outdoor to survive ~12 dB hollow-block/GI wall loss + handset uplink), computes per-cell downlink SINR (including co-channel interference from neighboring sites) and harmonic-mean proportional-fair spectral efficiency, accounts for lopsided population load on multi-sector directional towers, and caps busy-hour room by the tower's microwave backhaul link (`siteBusyHourCapacity`).
 5. **Solver & allocation hot-path optimizations:** Reuses persistent WebGPU sector buffers and bind groups, combines multi-tower coverage grids in a single allocation (`combineCoverageList`), and evaluates the 6,071 population cells with zero-allocation direct grid indexing.
+
+### 3.6 Model revision 2026-12-20 (f): finer signal map
+
+| Map detail | Signal cell | Terrain checked every | Grid |
+|---|---|---|---|
+| Standard (the old setting) | ~90 m | 50 m, up to 160 samples | 640 × 640 |
+| **High (default)** | ~55 m | 25 m, up to 280 samples | 1024 × 1024 |
+| Ultra | ~37 m | 18 m, up to 360 samples | 1536 × 1536 |
+
+The solver also now reads the more detailed island elevation grid (2600 × 2150, ~24 m cells) instead of the regional one (2048 × 2048, ~40 m). It goes back to the regional grid when a tower stands outside the island grid. The elevation source itself is about 30 m, so checking closer than that smooths the result but adds no new terrain.
+
+**The headline moved from 8% → 11% to 7% → 10%.** Equipment, people and formulas are the same; only the detail changed. The finer model finds ridges and gaps the coarser one smoothed over.
+
+| San Pascual people with usable signal (of 44,449) | Today | With Site Alpha and Site Bravo | More people served |
+|---|---|---|---|
+| Standard, regional elevation (old default) | 3,381 (7.6%) | 4,750 (10.7%) | 1,369 |
+| **High (default)** | **2,973 (6.7%)** | **4,399 (9.9%)** | **1,426** |
+| Ultra | 3,122 (7.0%) | 4,569 (10.3%) | 1,447 |
+| High, all signal 6 dB weaker | 1,370 (3.1%) | 1,634 (3.7%) | 264 |
+| High, all signal 6 dB stronger | 5,719 (12.9%) | 8,070 (18.2%) | 2,351 |
+
+Map detail moves the gain by under 6%. A 6 dB error in the signal prediction moves it far more, so a measured drive test is still the best way to firm up these counts. (CPU solver; the app's GPU solver gives the same percentages.)
 
 ## 4. External Cross-Validation Protocol
 

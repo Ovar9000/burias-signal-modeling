@@ -18,9 +18,30 @@ import { RF_FALLBACK_FRAG_GLSL, RF_FALLBACK_VERT_GLSL } from './shaders/rfFallba
 import type {
   ProposedTower,
   RFEnvironmentConfig,
+  SignalResolutionPreset,
 } from '../types/rf';
 
 export type SolverBackend = 'webgpu' | 'webgl2' | 'cpu';
+
+export interface SignalResolutionProfile {
+  grid: number;
+  diffStepM: number;
+  diffMaxSteps: number;
+  overlayMaxWidth: number;
+  approxCellM: number;
+}
+
+export const SIGNAL_RESOLUTION_PROFILES: Record<SignalResolutionPreset, SignalResolutionProfile> = {
+  standard: { grid: 640, diffStepM: 50, diffMaxSteps: 160, overlayMaxWidth: 1600, approxCellM: 90 },
+  high: { grid: 1024, diffStepM: 25, diffMaxSteps: 280, overlayMaxWidth: 2600, approxCellM: 55 },
+  ultra: { grid: 1536, diffStepM: 18, diffMaxSteps: 360, overlayMaxWidth: 2600, approxCellM: 37 },
+};
+
+export function getSignalResolutionProfile(
+  preset: SignalResolutionPreset = 'high'
+): SignalResolutionProfile {
+  return SIGNAL_RESOLUTION_PROFILES[preset] ?? SIGNAL_RESOLUTION_PROFILES.high;
+}
 
 export interface CoverageResult {
   backend: SolverBackend;
@@ -42,6 +63,10 @@ interface SolveParams {
   bounds: DemBounds;
   resolution: number;
   skipDataUrl?: boolean;
+  /** Optional diffraction terrain sampling spacing in meters (defaults from env.signalResolution) */
+  diffStepM?: number;
+  /** Optional max diffraction samples per path (defaults from env.signalResolution) */
+  diffMaxSteps?: number;
 }
 
 interface FlattenedSector {
@@ -336,6 +361,8 @@ export class GpuRfSolver {
             uRxHeightAglM: gl.getUniformLocation(prog, 'uRxHeightAglM'),
             uKFactor: gl.getUniformLocation(prog, 'uKFactor'),
             uMaxRadiusM: gl.getUniformLocation(prog, 'uMaxRadiusM'),
+            uDiffStepM: gl.getUniformLocation(prog, 'uDiffStepM'),
+            uDiffMaxSteps: gl.getUniformLocation(prog, 'uDiffMaxSteps'),
             uOutSize: gl.getUniformLocation(prog, 'uOutSize'),
             uSecA: gl.getUniformLocation(prog, 'uSecA'),
             uSecB: gl.getUniformLocation(prog, 'uSecB'),
@@ -522,7 +549,10 @@ export class GpuRfSolver {
       this.towerCacheDem = params.dem;
     }
     const { heatmapOpacity: _o, terrainExaggeration: _t, showContours: _c, dramaticRelief: _r, ...rf } = params.env;
-    const shared = JSON.stringify([rf, params.bounds, params.resolution]);
+    const resProf = getSignalResolutionProfile(params.env.signalResolution);
+    const diffStepM = params.diffStepM ?? resProf.diffStepM;
+    const diffMaxSteps = params.diffMaxSteps ?? resProf.diffMaxSteps;
+    const shared = JSON.stringify([rf, params.bounds, params.resolution, diffStepM, diffMaxSteps]);
     const out: { tower: ProposedTower; coverage: CoverageResult }[] = [];
     for (const tower of params.towers) {
       if (!tower.enabled) continue;
@@ -558,6 +588,9 @@ export class GpuRfSolver {
     const t0 = performance.now();
     const backend = await this.init();
     const { towers, dem, env, bounds, resolution, skipDataUrl = false } = params;
+    const resProf = getSignalResolutionProfile(env.signalResolution);
+    const diffStepM = params.diffStepM ?? resProf.diffStepM;
+    const diffMaxSteps = params.diffMaxSteps ?? resProf.diffMaxSteps;
     const sectors = flattenSectors(towers, dem, env);
     const width = resolution;
     const height = resolution;
@@ -583,24 +616,24 @@ export class GpuRfSolver {
 
     if (backend === 'webgpu' && this.gpuDevice && this.gpuPipeline) {
       try {
-        rsrpGrid = await this.runWebGpu(sectors, dem, env, bounds, width, height);
+        rsrpGrid = await this.runWebGpu(sectors, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
       } catch {
         // Properly initialize WebGL2 fallback and downgrade backend on runtime WebGPU error
         if (this.initWebGl2()) {
           this.backend = 'webgl2';
           activeBackend = 'webgl2';
-          rsrpGrid = this.runWebGl2(sectors, dem, env, bounds, width, height);
+          rsrpGrid = this.runWebGl2(sectors, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
         } else {
           this.backend = 'cpu';
           activeBackend = 'cpu';
-          rsrpGrid = this.runCpu(towers, dem, env, bounds, width, height);
+          rsrpGrid = this.runCpu(towers, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
         }
       }
     } else if (backend === 'webgl2' && this.gl && this.glProgram) {
-      rsrpGrid = this.runWebGl2(sectors, dem, env, bounds, width, height);
+      rsrpGrid = this.runWebGl2(sectors, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
     } else {
       activeBackend = 'cpu';
-      rsrpGrid = this.runCpu(towers, dem, env, bounds, width, height);
+      rsrpGrid = this.runCpu(towers, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
     }
 
     // Respect tower RX sensitivity threshold (clamped to reasonable visualization range)
@@ -632,7 +665,9 @@ export class GpuRfSolver {
     env: RFEnvironmentConfig,
     bounds: DemBounds,
     width: number,
-    height: number
+    height: number,
+    diffStepM: number,
+    diffMaxSteps: number
   ): Promise<Float32Array> {
     const device = this.gpuDevice!;
     const demBuf = this.ensureWebGpuDem(dem);
@@ -661,6 +696,8 @@ export class GpuRfSolver {
     f32[18] = env.rxHeightAglM;
     f32[19] = env.earthKFactor;
     f32[20] = env.coverageRadiusKm * 1000;
+    f32[21] = diffStepM;
+    u32[22] = Math.max(16, Math.min(384, Math.round(diffMaxSteps)));
 
     if (!this.gpuUniformBuffer) {
       this.gpuUniformBuffer = device.createBuffer({
@@ -760,7 +797,9 @@ export class GpuRfSolver {
     env: RFEnvironmentConfig,
     bounds: DemBounds,
     width: number,
-    height: number
+    height: number,
+    diffStepM: number,
+    diffMaxSteps: number
   ): Float32Array {
     const gl = this.gl!;
     const canvas = this.glCanvas!;
@@ -797,6 +836,8 @@ export class GpuRfSolver {
     gl.uniform1f(loc.uRxHeightAglM, env.rxHeightAglM);
     gl.uniform1f(loc.uKFactor, env.earthKFactor);
     gl.uniform1f(loc.uMaxRadiusM, env.coverageRadiusKm * 1000);
+    gl.uniform1f(loc.uDiffStepM, diffStepM);
+    gl.uniform1i(loc.uDiffMaxSteps, Math.max(16, Math.min(384, Math.round(diffMaxSteps))));
     gl.uniform2f(loc.uOutSize, width, height);
 
     const arrA = this.glArrA;
@@ -854,7 +895,9 @@ export class GpuRfSolver {
     env: RFEnvironmentConfig,
     bounds: DemBounds,
     width: number,
-    height: number
+    height: number,
+    diffStepM: number,
+    diffMaxSteps: number
   ): Float32Array {
     const rsrpGrid = new Float32Array(width * height).fill(-160);
     const rainRate = getRainRateFromCondition(env.rainCondition, env.customRainRateMmHr);
@@ -923,7 +966,7 @@ export class GpuRfSolver {
           let arrAngleRad = Math.atan(Math.max(0, (pt.txAmsl - rxAmsl) / distM));
 
           if (env.diffractionEnabled && distM > 120) {
-            const steps = diffractionSampleCount(distM);
+            const steps = diffractionSampleCount(distM, diffStepM, diffMaxSteps);
             profBuf.length = steps + 1;
             const dLng = lng - t.lng;
             const dLat = lat - t.lat;
@@ -1057,4 +1100,30 @@ export function sampleCoverageRsrp(
   const col = Math.min(cov.width - 1, Math.max(0, Math.round(u * (cov.width - 1))));
   const row = Math.min(cov.height - 1, Math.max(0, Math.round(v * (cov.height - 1))));
   return cov.rsrpGrid[row * cov.width + col];
+}
+
+/** Bilinearly interpolated RSRP (dBm) for smooth sub-cell cursor inspection */
+export function sampleCoverageRsrpSmooth(
+  cov: CoverageResult | null,
+  lng: number,
+  lat: number
+): number {
+  if (!cov) return -160;
+  const { minLng, maxLng, minLat, maxLat } = cov.bounds;
+  const u = (lng - minLng) / (maxLng - minLng);
+  const v = (maxLat - lat) / (maxLat - minLat);
+  if (u < 0 || u > 1 || v < 0 || v > 1) return -160;
+  const fx = u * (cov.width - 1);
+  const fy = v * (cov.height - 1);
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(cov.width - 1, x0 + 1);
+  const y1 = Math.min(cov.height - 1, y0 + 1);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const g = cov.rsrpGrid;
+  const w = cov.width;
+  const top = g[y0 * w + x0] * (1 - tx) + g[y0 * w + x1] * tx;
+  const bot = g[y1 * w + x0] * (1 - tx) + g[y1 * w + x1] * tx;
+  return top * (1 - ty) + bot * ty;
 }

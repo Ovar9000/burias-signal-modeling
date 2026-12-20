@@ -9,6 +9,7 @@ export type PropagationModelId = 'fspl' | 'hata-rural' | 'cost231-hata' | 'terra
 export type RainConditionId = 'clear' | 'shower' | 'monsoon' | 'typhoon';
 export type FoliagePresetId = 'open-shore' | 'mixed-island' | 'dense-coconut';
 export type CombineMode = 'max-rsrp' | 'sum-mw';
+export type SignalResolutionPreset = 'standard' | 'high' | 'ultra';
 export type AppMode = 'engineer' | 'lgu';
 
 export interface RFBandPreset {
@@ -92,6 +93,8 @@ export interface RFEnvironmentConfig {
   showContours: boolean;
   /** Low sun, long ridge shadows and rock-toned steep slopes, to show how rugged the land is */
   dramaticRelief: boolean;
+  /** RF modeling grid & diffraction raymarch precision (optional for backwards compatibility; defaults to 'high') */
+  signalResolution?: SignalResolutionPreset;
 }
 
 export interface BackhaulEndpoint {

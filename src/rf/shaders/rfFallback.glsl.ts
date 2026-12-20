@@ -46,6 +46,8 @@ uniform int uSectorCount;
 uniform float uRxHeightAglM;
 uniform float uKFactor;
 uniform float uMaxRadiusM;
+uniform float uDiffStepM;
+uniform int uDiffMaxSteps;
 uniform vec2 uOutSize;     // output grid size in pixels
 
 // Packed sector arrays (3 vec4 per sector = 12 floats)
@@ -266,7 +268,9 @@ void main() {
     float arrAngleRad = atan(max(0.0, (sA.z - rxAmslM) / distM));
 
     if (uDiffEnabled == 1 && distM > 120.0) {
-      int steps = int(clamp(ceil(distM / 50.0), 16.0, 160.0));
+      float stepM = max(uDiffStepM, 5.0);
+      int maxSt = clamp(uDiffMaxSteps, 16, 384);
+      int steps = int(clamp(ceil(distM / stepM), 16.0, float(maxSt)));
       float nF = float(steps + 1);
       float invSteps = 1.0 / float(steps);
       vec2 txUv = geoToDemUv(sA.x, sA.y, demSize, invDemSpan);
@@ -284,7 +288,7 @@ void main() {
       float sRim = -1e9;
       float vLosMax = -10.0;
 
-      for (int st = 1; st < 160; st++) {
+      for (int st = 1; st < 384; st++) {
         if (st >= steps) break;
         float frac = float(st) * invSteps;
         float hTerrain = sampleDemUv(txUv + duv * frac);

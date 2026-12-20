@@ -1,6 +1,7 @@
 import {
   CircleHelp,
   Download,
+  Eye,
   Moon,
   Plus,
   RadioTower,
@@ -20,6 +21,7 @@ export function FloatingHud() {
   const backhaulOpen = useSimStore((s) => s.backhaulOpen);
   const helpOpen = useSimStore((s) => s.helpOpen);
   const comparisonMode = useSimStore((s) => s.comparisonMode);
+  const activeCameraPresetId = useSimStore((s) => s.activeCameraPresetId);
   const towerCount = useSimStore((s) => s.proposedTowers.length);
 
   const setAppMode = useSimStore((s) => s.setAppMode);
@@ -30,6 +32,7 @@ export function FloatingHud() {
   const setHelpOpen = useSimStore((s) => s.setHelpOpen);
   const setComparisonMode = useSimStore((s) => s.setComparisonMode);
   const flyToPreset = useSimStore((s) => s.flyToPreset);
+  const flyToNextEyeLevel = useSimStore((s) => s.flyToNextEyeLevel);
   const setExportOpen = useSimStore((s) => s.setExportOpen);
 
   const isPresent = appMode === 'lgu';
@@ -138,20 +141,33 @@ export function FloatingHud() {
           {!isPresent && (
             <div className="flex items-center gap-0.5 pl-2 max-sm:hidden border-l border-[var(--glass-border-strong)]">
               {[
-                { id: 'san-pascual', label: 'San Pascual' },
-                { id: 'burias-claveria', label: 'Whole island' },
-                { id: 'regional-300km', label: 'Region' },
-              ].map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  title={`Move the view: ${v.label}`}
-                  onClick={() => flyToPreset(v.id)}
-                  className="px-2.5 py-1.5 rounded-[7px] text-[12.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer spatial-transition whitespace-nowrap"
-                >
-                  {v.label}
-                </button>
-              ))}
+                { id: 'eye-level', label: 'Eye-level', title: 'Stand on the ridge. Press again for the town towers (shortcut: E)' },
+                { id: 'san-pascual', label: 'San Pascual', title: 'Move the view: San Pascual' },
+                { id: 'burias-claveria', label: 'Whole island', title: 'Move the view: Whole island' },
+                { id: 'regional-300km', label: 'Region', title: 'Move the view: Region' },
+              ].map((v) => {
+                const isEyeLevel = v.id === 'eye-level';
+                const isActive = isEyeLevel
+                  ? activeCameraPresetId.startsWith('eye-level')
+                  : activeCameraPresetId === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    title={v.title}
+                    onClick={() => (isEyeLevel ? flyToNextEyeLevel() : flyToPreset(v.id))}
+                    className={`px-2.5 py-1.5 rounded-[7px] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer spatial-transition whitespace-nowrap ${
+                      isActive
+                        ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] shadow-[var(--seg-active-shadow)]'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)]'
+                    }`}
+                  >
+                    {isEyeLevel && <Eye className="w-3.5 h-3.5 text-[var(--accent-brass)]" />}
+                    {v.label}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

@@ -102,8 +102,14 @@ void main() {
   ivec2 pD = ivec2(p.x, min(uSize.y - 1, p.y + 1));
 
   // Row 0 = north, so pU is north, pD is south (+ toward north)
-  float dzdx = ((texelFetch(uElev, pR, 0).r - texelFetch(uElev, pL, 0).r) / (2.0 * uCellXY.x)) * 1.25;
-  float dzdn = ((texelFetch(uElev, pU, 0).r - texelFetch(uElev, pD, 0).r) / (2.0 * uCellXY.y)) * 1.25;
+  // Blend subtle high-frequency DEM gradient on ridges above the shoreline for crisp eye-level micro-relief
+  float rawWeight = smoothstep(3.0, 18.0, rawH) * 0.22;
+  float smoothDx = texelFetch(uElev, pR, 0).r - texelFetch(uElev, pL, 0).r;
+  float smoothDn = texelFetch(uElev, pU, 0).r - texelFetch(uElev, pD, 0).r;
+  float rawDx = texelFetch(uRaw, pR, 0).r - texelFetch(uRaw, pL, 0).r;
+  float rawDn = texelFetch(uRaw, pU, 0).r - texelFetch(uRaw, pD, 0).r;
+  float dzdx = (mix(smoothDx, rawDx, rawWeight) / (2.0 * uCellXY.x)) * 1.32;
+  float dzdn = (mix(smoothDn, rawDn, rawWeight) / (2.0 * uCellXY.y)) * 1.32;
   float inv = inversesqrt(dzdx * dzdx + dzdn * dzdn + 1.0);
   vec3 n = vec3(-dzdx * inv, -dzdn * inv, inv);
 
@@ -449,8 +455,78 @@ uniform float uUsableMin;
 uniform float uOutdoorMin;
 out vec4 fragColor;
 
+float cubicCatmull(float p0, float p1, float p2, float p3, float t) {
+  float t2 = t * t;
+  float t3 = t2 * t;
+  return 0.5 * (
+    (2.0 * p1) +
+    (-p0 + p2) * t +
+    (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
+    (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+  );
+}
+
+// Monotonic-clamped bicubic Catmull-Rom RSRP sampling: silky curved iso-contours with zero shadow-edge ringing
+float sampleRsrpRefined(sampler2D tex, ivec2 sz, vec2 frac) {
+  vec2 pos = clamp(frac, 0.0, 1.0) * vec2(sz - 1);
+  ivec2 p1 = ivec2(floor(pos));
+  vec2 t = pos - vec2(p1);
+  ivec2 p0 = max(ivec2(0), p1 - 1);
+  ivec2 p2 = min(sz - 1, p1 + 1);
+  ivec2 p3 = min(sz - 1, p1 + 2);
+
+  float v11 = texelFetch(tex, p1, 0).r;
+  float v21 = texelFetch(tex, ivec2(p2.x, p1.y), 0).r;
+  float v12 = texelFetch(tex, ivec2(p1.x, p2.y), 0).r;
+  float v22 = texelFetch(tex, p2, 0).r;
+
+  float r0 = cubicCatmull(
+    texelFetch(tex, ivec2(p0.x, p0.y), 0).r,
+    texelFetch(tex, ivec2(p1.x, p0.y), 0).r,
+    texelFetch(tex, ivec2(p2.x, p0.y), 0).r,
+    texelFetch(tex, ivec2(p3.x, p0.y), 0).r,
+    t.x
+  );
+  float r1 = cubicCatmull(
+    texelFetch(tex, ivec2(p0.x, p1.y), 0).r,
+    v11,
+    v21,
+    texelFetch(tex, ivec2(p3.x, p1.y), 0).r,
+    t.x
+  );
+  float r2 = cubicCatmull(
+    texelFetch(tex, ivec2(p0.x, p2.y), 0).r,
+    v12,
+    v22,
+    texelFetch(tex, ivec2(p3.x, p2.y), 0).r,
+    t.x
+  );
+  float r3 = cubicCatmull(
+    texelFetch(tex, ivec2(p0.x, p3.y), 0).r,
+    texelFetch(tex, ivec2(p1.x, p3.y), 0).r,
+    texelFetch(tex, ivec2(p2.x, p3.y), 0).r,
+    texelFetch(tex, ivec2(p3.x, p3.y), 0).r,
+    t.x
+  );
+
+  float val = cubicCatmull(r0, r1, r2, r3, t.y);
+  float lo = min(min(v11, v21), min(v12, v22));
+  float hi = max(max(v11, v21), max(v12, v22));
+  return clamp(val, lo, hi);
+}
+
+bool useBeforeAt(vec2 frac) {
+  if (uMode == 1) return true;
+  if (uMode == 2) {
+    float leftX = mix(uSplitCornersX.x, uSplitCornersX.z, frac.y);
+    float rightX = mix(uSplitCornersX.y, uSplitCornersX.w, frac.y);
+    return mix(leftX, rightX, frac.x) < uSplitX;
+  }
+  return false;
+}
+
 float sampleRsrpBilinear(sampler2D tex, ivec2 sz, vec2 frac) {
-  vec2 pos = frac * vec2(sz - 1);
+  vec2 pos = clamp(frac, 0.0, 1.0) * vec2(sz - 1);
   ivec2 p0 = ivec2(floor(pos));
   ivec2 p1 = min(sz - 1, p0 + 1);
   vec2 t = pos - vec2(p0);
@@ -461,27 +537,16 @@ float sampleRsrpBilinear(sampler2D tex, ivec2 sz, vec2 frac) {
   return mix(mix(v00, v10, t.x), mix(v01, v11, t.x), t.y);
 }
 
-int evalTierAt(int c, int r) {
-  vec2 frac = vec2(float(c), float(r)) / max(vec2(uOutSize - 1), vec2(1.0));
-  float v;
-  if (uMode == 2) {
-    float leftX = mix(uSplitCornersX.x, uSplitCornersX.z, frac.y);
-    float rightX = mix(uSplitCornersX.y, uSplitCornersX.w, frac.y);
-    float sx = mix(leftX, rightX, frac.x);
-    if (sx < uSplitX) {
-      v = sampleRsrpBilinear(uBeforeRsrp, uBeforeSize, frac);
-    } else {
-      v = sampleRsrpBilinear(uAfterRsrp, uRsrpSize, frac);
-    }
-  } else if (uMode == 1) {
-    v = sampleRsrpBilinear(uBeforeRsrp, uBeforeSize, frac);
-  } else {
-    v = sampleRsrpBilinear(uAfterRsrp, uRsrpSize, frac);
-  }
-  if (v >= uStrongMin) return 0;
-  if (v >= uUsableMin) return 1;
-  if (v >= uOutdoorMin) return 2;
-  return 3;
+float evalRsrpAt(vec2 frac, bool isBefore) {
+  return isBefore
+    ? sampleRsrpRefined(uBeforeRsrp, uBeforeSize, frac)
+    : sampleRsrpRefined(uAfterRsrp, uRsrpSize, frac);
+}
+
+float evalRsrpFast(vec2 frac, bool isBefore) {
+  return isBefore
+    ? sampleRsrpBilinear(uBeforeRsrp, uBeforeSize, frac)
+    : sampleRsrpBilinear(uAfterRsrp, uRsrpSize, frac);
 }
 
 void main() {
@@ -489,51 +554,108 @@ void main() {
   int c = fc.x;
   int r = uOutSize.y - 1 - fc.y; // row 0 = North
 
-  vec2 frac = vec2(float(c), float(r)) / max(vec2(uOutSize - 1), vec2(1.0));
-  ivec2 fp = ivec2(round(frac * vec2(uFieldSize - 1)));
-  bool isLand = texelFetch(uFieldB, clamp(fp, ivec2(0), uFieldSize - 1), 0).w > 0.0;
+  vec2 invOut = 1.0 / max(vec2(uOutSize - 1), vec2(1.0));
+  vec2 frac = vec2(float(c), float(r)) * invOut;
 
-  int t = evalTierAt(c, r);
-  if (!isLand && t == 3) {
+  // Sub-pixel land/sea coverage from the 2600x2150 visual DEM coastline mask
+  vec2 fPos = frac * vec2(uFieldSize - 1);
+  ivec2 fp0 = clamp(ivec2(floor(fPos)), ivec2(0), uFieldSize - 1);
+  ivec2 fp1 = min(uFieldSize - 1, fp0 + 1);
+  vec2 ft = fPos - vec2(fp0);
+  float l00 = texelFetch(uFieldB, fp0, 0).w > 0.0 ? 1.0 : 0.0;
+  float l10 = texelFetch(uFieldB, ivec2(fp1.x, fp0.y), 0).w > 0.0 ? 1.0 : 0.0;
+  float l01 = texelFetch(uFieldB, ivec2(fp0.x, fp1.y), 0).w > 0.0 ? 1.0 : 0.0;
+  float l11 = texelFetch(uFieldB, fp1, 0).w > 0.0 ? 1.0 : 0.0;
+  float landCov = mix(mix(l00, l10, ft.x), mix(l01, l11, ft.x), ft.y);
+  bool isLand = landCov >= 0.5;
+
+  bool isBefore = useBeforeAt(frac);
+  float v = evalRsrpAt(frac, isBefore);
+
+  // Sample central differences on the same side of the split screen for smooth analytic anti-aliasing
+  vec2 dx = vec2(invOut.x, 0.0);
+  vec2 dy = vec2(0.0, invOut.y);
+  float vR = evalRsrpFast(min(vec2(1.0), frac + dx), isBefore);
+  float vL = evalRsrpFast(max(vec2(0.0), frac - dx), isBefore);
+  float vD = evalRsrpFast(min(vec2(1.0), frac + dy), isBefore);
+  float vU = evalRsrpFast(max(vec2(0.0), frac - dy), isBefore);
+  float grad = max(length(vec2(vR - vL, vD - vU)) * 0.5, 0.035);
+
+  // Smooth signed pixel distances to the 3 tier thresholds
+  float dStrong = (v - uStrongMin) / grad;
+  float dUsable = (v - uUsableMin) / grad;
+  float dOutdoor = (v - uOutdoorMin) / grad;
+
+  // Early discard over open water well outside outdoor coverage
+  if (landCov < 0.02 && dOutdoor < -1.8) {
     fragColor = vec4(0.0);
     return;
   }
 
-  vec3 col;
-  if (t == 0) col = vec3(46.0, 196.0, 118.0);
-  else if (t == 1) col = vec3(236.0, 194.0, 58.0);
-  else if (t == 2) col = vec3(235.0, 122.0, 48.0);
-  else col = vec3(104.0, 114.0, 122.0); // NO_SIGNAL_MAP_COLOR (src/ui/signalLevels.ts)
+  // Exact traffic-light palette (shared with SIGNAL_LEVEL_COLORS & NO_SIGNAL_MAP_COLOR)
+  // Subtle intra-tier richness so core signal strength & ridge falloff remain readable at eye level
+  float strongDepth = clamp((v - uStrongMin) / 22.0, 0.0, 1.0);
+  float usableDepth = clamp((v - uUsableMin) / max(uStrongMin - uUsableMin, 1.0), 0.0, 1.0);
+  float outdoorDepth = clamp((v - uOutdoorMin) / max(uUsableMin - uOutdoorMin, 1.0), 0.0, 1.0);
+
+  vec3 colStrong = mix(vec3(42.0, 186.0, 112.0), vec3(58.0, 224.0, 136.0), strongDepth);
+  vec3 colUsable = mix(vec3(226.0, 182.0, 48.0), vec3(246.0, 208.0, 74.0), usableDepth);
+  vec3 colOutdoor = mix(vec3(224.0, 110.0, 42.0), vec3(244.0, 138.0, 58.0), outdoorDepth);
+  vec3 colDead = vec3(104.0, 114.0, 122.0); // NO_SIGNAL_MAP_COLOR
 
   // Look-dependent alpha [strong, usable, outdoor, dead]
   vec4 lookAlpha = uLook == 0
     ? vec4(215.0, 215.0, 205.0, 120.0)
     : (uLook == 1 ? vec4(200.0, 200.0, 190.0, 80.0) : vec4(175.0, 175.0, 165.0, 95.0));
 
-  float a255 = t == 0 ? lookAlpha.x : (t == 1 ? lookAlpha.y : (t == 2 ? lookAlpha.z : lookAlpha.w));
+  // Anti-aliased tier transitions (zero staircase jaggies at eye level)
+  float wOutdoor = smoothstep(-0.75, 0.75, dOutdoor);
+  float wUsable = smoothstep(-0.75, 0.75, dUsable);
+  float wStrong = smoothstep(-0.75, 0.75, dStrong);
 
-  // Thin boundary line on the better-signal side of each level change
-  bool edge = false;
-  if (t < 3) {
-    int tR = c < uOutSize.x - 1 ? evalTierAt(c + 1, r) : t;
-    int tD = r < uOutSize.y - 1 ? evalTierAt(c, r + 1) : t;
-    int tL = c > 0 ? evalTierAt(c - 1, r) : t;
-    int tU = r > 0 ? evalTierAt(c, r - 1) : t;
-    edge = (tR > t || tD > t || tL > t || tU > t);
+  vec3 col = colDead;
+  float a255 = lookAlpha.w * landCov; // dead zone wash only on land
+
+  col = mix(col, colOutdoor, wOutdoor);
+  a255 = mix(a255, lookAlpha.z, wOutdoor);
+
+  col = mix(col, colUsable, wUsable);
+  a255 = mix(a255, lookAlpha.y, wUsable);
+
+  col = mix(col, colStrong, wStrong);
+  a255 = mix(a255, lookAlpha.x, wStrong);
+
+  // Crisp analytic anti-aliased tier boundary contours (1.1 px stroke on the signal side)
+  float edgeStrong = 1.0 - smoothstep(0.35, 1.25, abs(dStrong));
+  float edgeUsable = 1.0 - smoothstep(0.35, 1.25, abs(dUsable));
+  float edgeOutdoor = 1.0 - smoothstep(0.35, 1.25, abs(dOutdoor));
+  float edgeMask = max(edgeStrong, max(edgeUsable, edgeOutdoor));
+
+  // Delicate 6 dB iso-RSRP micro-contours inside active signal zones for fine RF gradient legibility
+  float microIso = 0.0;
+  if (wOutdoor > 0.5) {
+    float stepDb = 6.0;
+    float distIsoDb = abs(fract((v - uStrongMin) / stepDb + 0.5) - 0.5) * stepDb;
+    float distIsoPx = distIsoDb / grad;
+    microIso = (1.0 - smoothstep(0.35, 1.05, distIsoPx)) * wOutdoor * (1.0 - edgeMask) * 0.14;
   }
 
-  if (edge) {
-    col *= 0.82;
-    a255 = 250.0;
-  }
+  col *= (1.0 - microIso * 0.55);
+  col = mix(col, col * 0.78, edgeMask);
+  a255 = mix(a255, 248.0, edgeMask);
 
   float featherPx = max(8.0, round(float(min(uOutSize.x, uOutSize.y)) * 0.07));
   float border = float(min(min(r, c), min(uOutSize.y - 1 - r, uOutSize.x - 1 - c))) / featherPx;
   float fade = border >= 1.0 ? 1.0 : border * border * (3.0 - 2.0 * border);
-  // Nobody lives on the water: keep its signal a quiet veil so the island stays in front
-  a255 = round(a255 * (isLand ? 1.0 : (edge ? 0.45 : 0.28)) * fade);
 
-  float a = clamp(a255 / 255.0, 0.0, 1.0);
+  // Nobody lives on the water: keep its signal a quiet veil so the island stays in front
+  float seaScale = mix(0.28, 0.48, edgeMask);
+  float surfaceScale = mix(seaScale, 1.0, landCov);
+  // Keep open sea transparent when below outdoor threshold
+  float effectiveA = isLand ? a255 : a255 * wOutdoor;
+  effectiveA = round(effectiveA * surfaceScale * fade);
+
+  float a = clamp(effectiveA / 255.0, 0.0, 1.0);
   fragColor = vec4((col / 255.0) * a, a);
 }
 `;
@@ -1073,7 +1195,7 @@ export class GpuTerrainRenderer {
       mode,
       split,
       look,
-      maxWidth = 1400,
+      maxWidth = 2600,
       outdoorCutoffDbm = RSRP_TIERS.outdoorMin,
     } = params;
 
@@ -1082,7 +1204,7 @@ export class GpuTerrainRenderer {
     if (!primaryGrid) return false;
 
     const aspect = this.height / this.width;
-    const tw = Math.max(256, Math.min(maxWidth, Math.round(primaryW * 2.2)));
+    const tw = Math.max(256, Math.min(maxWidth, Math.round(primaryW * 2.5)));
     const th = Math.round(tw * aspect);
 
     if (this.tintCanvas.width !== tw || this.tintCanvas.height !== th) {

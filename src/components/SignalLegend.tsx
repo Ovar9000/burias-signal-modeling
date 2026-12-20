@@ -18,7 +18,7 @@ export function SignalLegend() {
     <aside
       aria-label="Map color key"
       className={`no-print fixed left-4 bottom-4 z-25 w-[312px] instrument-surface px-4 py-3 text-[12px] max-md:hidden ${
-        presenting ? 'max-[980px]:hidden' : 'max-[1240px]:bottom-[76px]'
+        presenting ? 'max-[980px]:hidden' : 'max-[1330px]:bottom-[76px]'
       }`}
     >
       <div className="flex items-center justify-between gap-2">

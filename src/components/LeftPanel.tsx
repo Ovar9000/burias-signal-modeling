@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  Compass,
   Copy,
   Eye,
   EyeOff,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { RF_BAND_PRESETS } from '../data/presets';
 import { parseTowerImportFile } from '../map/towerImporter';
+import { getSignalResolutionProfile } from '../rf/gpuSolver';
 import { useSimStore, type BasemapStyle } from '../store/useSimStore';
 import type {
   CarrierName,
@@ -19,6 +21,7 @@ import type {
   RadioTech,
   RainConditionId,
   SectorPresetType,
+  SignalResolutionPreset,
   TowerStructureType,
 } from '../types/rf';
 import { describeFeed, FEED_STATUS, shortTowerName } from '../ui/feedText';
@@ -70,6 +73,7 @@ export function LeftPanel() {
   const addImportedTowers = useSimStore((s) => s.addImportedTowers);
   const clearImportedTowers = useSimStore((s) => s.clearImportedTowers);
   const flyToCoords = useSimStore((s) => s.flyToCoords);
+  const flyToEyeLevelTower = useSimStore((s) => s.flyToEyeLevelTower);
   const basemapStyle = useSimStore((s) => s.basemapStyle);
   const setBasemapStyle = useSimStore((s) => s.setBasemapStyle);
 
@@ -138,7 +142,7 @@ export function LeftPanel() {
   return (
     <aside
       aria-label={inspectorPanel === 'tower' ? 'Tower settings' : 'Map settings'}
-      className="panel-enter no-print fixed top-[70px] max-[700px]:top-[122px] left-4 z-25 w-[312px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-176px)] min-h-[200px] instrument-surface flex flex-col overflow-hidden"
+      className="panel-enter no-print fixed top-[70px] max-[700px]:top-[122px] left-4 z-25 w-[312px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-176px)] md:max-[1330px]:max-h-[calc(100vh-236px)] min-h-[200px] instrument-surface flex flex-col overflow-hidden"
       style={{ '--enter-x': '-14px' } as React.CSSProperties}
     >
       {/* Header */}
@@ -171,7 +175,7 @@ export function LeftPanel() {
                       type="button"
                       onClick={() => {
                         selectTower(t.id);
-                        flyToCoords(t.lng, t.lat, 12.2, 54);
+                        flyToCoords(t.lng, t.lat, 12.6, 72);
                       }}
                       className={`px-3 py-1 rounded-full text-[12px] font-medium whitespace-nowrap cursor-pointer spatial-transition ${
                         active
@@ -202,6 +206,14 @@ export function LeftPanel() {
                 </span>{' '}
                 above sea level. Drag its pin on the map to relocate.
               </p>
+              <button
+                type="button"
+                onClick={() => flyToEyeLevelTower(selectedTower.id)}
+                className="mt-1 w-full py-1.5 px-2.5 rounded-[7px] border border-[var(--glass-border-strong)] bg-[var(--glass-surface)] hover:bg-[var(--glass-surface-hover)] hover:border-[var(--accent-brass)] text-[12px] font-medium text-[var(--ink-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer spatial-transition"
+              >
+                <Compass className="w-3.5 h-3.5 text-[var(--accent-brass)]" />
+                See this tower at eye level
+              </button>
             </div>
 
             <FeedSummary towerId={selectedTower.id} name={selectedTower.name} />
@@ -493,6 +505,27 @@ export function LeftPanel() {
               />
             </div>
 
+            <div className="space-y-1.5">
+              <div className={fieldLabel}>Signal map detail</div>
+              <SegmentedControl<SignalResolutionPreset>
+                ariaLabel="Signal map detail"
+                size="xs"
+                fullWidth
+                value={rfEnv.signalResolution ?? 'high'}
+                onChange={(res) => setRfEnv({ signalResolution: res })}
+                options={[
+                  { value: 'standard', label: 'Standard' },
+                  { value: 'high', label: 'High' },
+                  { value: 'ultra', label: 'Ultra' },
+                ]}
+              />
+              <p className={hintText}>
+                Signal is worked out about every{' '}
+                {getSignalResolutionProfile(rfEnv.signalResolution).approxCellM} m. Finer detail catches narrow
+                ridges but takes longer, and can move the people counts a little.
+              </p>
+            </div>
+
             <HairlineSlider
               label="Signal color strength"
               value={Math.round(rfEnv.heatmapOpacity * 100)}
@@ -506,7 +539,7 @@ export function LeftPanel() {
               label="Exaggerate hills"
               value={rfEnv.terrainExaggeration}
               min={1.0}
-              max={3.0}
+              max={3.5}
               step={0.1}
               decimals={1}
               unit="×"

@@ -17,8 +17,9 @@ import { solveFeedNetwork, type LinkCache } from '../rf/feedNetwork';
 import { computePopulationServed } from '../rf/servedPopulation';
 import {
   combineCoverageList,
+  getSignalResolutionProfile,
   renderRsrpToDataUrl,
-  sampleCoverageRsrp,
+  sampleCoverageRsrpSmooth,
   sharedGpuSolver,
   type CoverageResult,
 } from '../rf/gpuSolver';
@@ -86,11 +87,12 @@ function getEmptyTerrariumPng(): Promise<ArrayBuffer> {
   if (!emptyTerrariumPngPromise) {
     emptyTerrariumPngPromise = new Promise<ArrayBuffer>((resolve) => {
       const canvas = document.createElement('canvas');
-      canvas.width = 1;
-      canvas.height = 1;
+      // Same size as real tiles: MapLibre refuses to join the edges of tiles that differ in size
+      canvas.width = 256;
+      canvas.height = 256;
       const ctx = canvas.getContext('2d')!;
       ctx.fillStyle = 'rgb(128,0,0)';
-      ctx.fillRect(0, 0, 1, 1);
+      ctx.fillRect(0, 0, 256, 256);
       canvas.toBlob(async (blob) => {
         resolve(blob ? await blob.arrayBuffer() : new ArrayBuffer(0));
       }, 'image/png');
@@ -311,6 +313,7 @@ export function MapViewport() {
   const feedMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
   const linkCacheRef = useRef<LinkCache>(new Map());
   const solveTimerRef = useRef<number | null>(null);
+  const refineTimerRef = useRef<number | null>(null);
   const solveSeqRef = useRef(0);
   const mapLoadedRef = useRef(false);
   const [mapLoaded, setMapLoaded] = useState(false);
@@ -465,7 +468,7 @@ export function MapViewport() {
       zoom: initCam.zoom,
       pitch: initCam.pitch,
       bearing: initCam.bearing,
-      maxPitch: 80,
+      maxPitch: 85,
       attributionControl: { compact: true },
       canvasContextAttributes: {
         antialias: true,
@@ -762,18 +765,24 @@ export function MapViewport() {
         exaggeration: st.rfEnv.terrainExaggeration,
       });
 
-      // Deep maritime nocturnal sky dome
+      // Deep maritime twilight sky dome + cohesive NW directional sun for eye-level vistas
       try {
         map.setSky({
-          'sky-color': '#0b1826',
-          'sky-horizon-blend': 0.6,
-          'horizon-color': '#2a4458',
-          'horizon-fog-blend': 0.65,
-          'fog-color': '#132636',
-          'fog-ground-blend': 0.4,
+          'sky-color': '#050e19',
+          'sky-horizon-blend': 0.68,
+          'horizon-color': '#385f7c',
+          'horizon-fog-blend': 0.74,
+          'fog-color': '#142c40',
+          'fog-ground-blend': 0.48,
+        });
+        map.setLight({
+          anchor: 'map',
+          position: [1.15, 315, 28],
+          color: '#ffe9cc',
+          intensity: 0.42,
         });
       } catch {
-        // Ignore if environment lacks sky shader support
+        // Ignore if environment lacks sky/light shader support
       }
 
       // Add Three.js 3D Custom Layer on top of terrain
@@ -873,14 +882,18 @@ export function MapViewport() {
         return;
       }
       // Screen-space hit-test around each proposed tower's base & vertical 3D spire silhouette
+      // Scales cleanly for close-up eye-level views where spires tower higher in screen space
+      const zoomScale = Math.max(1, Math.pow(1.38, map.getZoom() - 12));
+      const spireHitTop = Math.min(260, 95 * zoomScale);
+      const spireHitWidth = Math.min(54, 34 * Math.sqrt(zoomScale));
       let hitId: string | null = null;
       let bestDist = Infinity;
       for (const t of st.proposedTowers) {
         const pt = map.project([t.lng, t.lat]);
         const dx = Math.abs(e.point.x - pt.x);
         const dy = pt.y - e.point.y; // positive when clicking upward along the spire
-        if (dx <= 34 && dy >= -22 && dy <= 95) {
-          const score = dx + Math.abs(dy - 24) * 0.4;
+        if (dx <= spireHitWidth && dy >= -24 && dy <= spireHitTop) {
+          const score = dx + Math.abs(dy - spireHitTop * 0.35) * 0.35;
           if (score < bestDist) {
             bestDist = score;
             hitId = t.id;
@@ -899,9 +912,10 @@ export function MapViewport() {
       if (now - lastMove < 50) return;
       lastMove = now;
       const st = useSimStore.getState();
-      const elev = sampleDemElevation(st.demGrid, e.lngLat.lng, e.lngLat.lat);
-      const rsrp = sampleCoverageRsrp(st.afterCoverage, e.lngLat.lng, e.lngLat.lat);
-      const beforeRsrp = sampleCoverageRsrp(st.beforeCoverage, e.lngLat.lng, e.lngLat.lat);
+      const activeDem = visualDemRef.current ?? st.demGrid;
+      const elev = sampleDemElevation(activeDem, e.lngLat.lng, e.lngLat.lat);
+      const rsrp = sampleCoverageRsrpSmooth(st.afterCoverage, e.lngLat.lng, e.lngLat.lat);
+      const beforeRsrp = sampleCoverageRsrpSmooth(st.beforeCoverage, e.lngLat.lng, e.lngLat.lat);
       st.setCursorTelemetry({
         lng: e.lngLat.lng,
         lat: e.lngLat.lat,
@@ -936,13 +950,16 @@ export function MapViewport() {
         if (foot) placed.push(foot.getBoundingClientRect());
       }
       for (const m of feedMarkersRef.current.values()) placed.push(m.getElement().getBoundingClientRect());
+      const pitch = map.getPitch();
+      const horizonTopCut = pitch >= 72 ? 84 : 52;
       for (const m of barangayMarkersRef.current.values()) {
         const el = m.getElement();
         const pill = el.querySelector('.spatial-brgy-pill');
         let visible = showPins;
         if (visible && pill) {
           const r = pill.getBoundingClientRect();
-          if (overlaps(r)) visible = false;
+          // Keep distant labels from crowding the sky/horizon band in eye-level vistas
+          if (r.top < horizonTopCut || overlaps(r)) visible = false;
           else placed.push(r);
         }
         // Not opacity: MapLibre writes that itself to fade markers behind hills
@@ -960,6 +977,10 @@ export function MapViewport() {
     declutterFnRef.current = scheduleDeclutterAfterRender;
     // Run declutter on camera movement, resize, terrain DEM tile load, and once after marker updates (NEVER on idle animation frames!)
     map.on('move', queueDeclutter);
+    // Once someone moves the map themselves, no named view is the current one
+    map.on('movestart', (e) => {
+      if ('originalEvent' in e && e.originalEvent) useSimStore.setState({ activeCameraPresetId: 'free' });
+    });
     map.on('resize', queueDeclutter);
     map.on('sourcedata', (ev) => {
       if (ev.sourceId === 'terrarium-dem') {
@@ -1056,9 +1077,9 @@ export function MapViewport() {
       setPaint('satellite-layer', 'raster-contrast', 0);
     }
 
-    // MapLibre's tile hillshade only matters outside the drawn island area.
-    setPaint('terrain-hillshade', 'hillshade-exaggeration', look === 'night' ? 0.45 : 0.2);
-    setPaint('terrain-hillshade', 'hillshade-highlight-color', isLight ? '#ffffff' : '#9fb4c2');
+    // MapLibre's tile hillshade gives distant mainland ridges depth across the horizon at eye level.
+    setPaint('terrain-hillshade', 'hillshade-exaggeration', look === 'night' ? 0.52 : 0.34);
+    setPaint('terrain-hillshade', 'hillshade-highlight-color', isLight ? '#ffffff' : '#a9c2d4');
     setPaint('terrain-hillshade', 'hillshade-shadow-color', isLight ? '#4b6478' : '#040a10');
 
     const contourVis = rfEnv.showContours;
@@ -1102,27 +1123,33 @@ export function MapViewport() {
     if (map.getLayer('rf-coverage-layer')) {
       map.setPaintProperty('rf-coverage-layer', 'raster-opacity', rfEnv.heatmapOpacity);
     }
-    // Atmospheric depth: hazy horizon so the 3D island sits in space instead of on black.
+    // Atmospheric depth: sweeping horizon sky & mist so eye-level vistas feel grand and expansive.
     try {
       map.setSky(
         isLight
           ? {
-              'sky-color': '#a9c9de',
-              'sky-horizon-blend': 0.55,
-              'horizon-color': '#eef3f2',
-              'horizon-fog-blend': 0.6,
-              'fog-color': '#d8e5ec',
-              'fog-ground-blend': 0.35,
+              'sky-color': '#5c9cd1',
+              'sky-horizon-blend': 0.6,
+              'horizon-color': '#f4efe6',
+              'horizon-fog-blend': 0.74,
+              'fog-color': '#cde0ed',
+              'fog-ground-blend': 0.44,
             }
           : {
-              'sky-color': '#0b1826',
-              'sky-horizon-blend': 0.6,
-              'horizon-color': '#2a4458',
-              'horizon-fog-blend': 0.65,
-              'fog-color': '#132636',
-              'fog-ground-blend': 0.4,
+              'sky-color': '#050e19',
+              'sky-horizon-blend': 0.68,
+              'horizon-color': '#385f7c',
+              'horizon-fog-blend': 0.74,
+              'fog-color': '#142c40',
+              'fog-ground-blend': 0.48,
             }
       );
+      map.setLight({
+        anchor: 'map',
+        position: [1.15, 315, 28],
+        color: isLight ? '#fff6e5' : '#d8e9f8',
+        intensity: isLight ? 0.45 : 0.38,
+      });
     } catch {
       // ignore
     }
@@ -1332,6 +1359,14 @@ export function MapViewport() {
               splitX: (map.getCanvas().clientWidth * splitPct) / 100,
             }
           : undefined;
+      const st = useSimStore.getState();
+      const targetMaxW = getSignalResolutionProfile(st.rfEnv.signalResolution).overlayMaxWidth;
+      const overlayMaxW =
+        transientDragState.isDragging
+          ? 1024
+          : mode === 'split' && after
+          ? Math.min(1800, after.width * 2)
+          : targetMaxW;
       const ok = gpu.renderSignalTint({
         afterGrid: after?.rsrpGrid ?? null,
         afterW: after?.width ?? 0,
@@ -1342,7 +1377,7 @@ export function MapViewport() {
         mode,
         split: splitGeom,
         look,
-        maxWidth: mode === 'split' && after ? Math.min(1400, after.width * 2) : 1400,
+        maxWidth: overlayMaxW,
       });
       if (ok) {
         const beforeLayer = map.getLayer('burias-microrelief-layer')
@@ -1414,15 +1449,18 @@ export function MapViewport() {
     }
   }
 
-  // 7. Run GPU RF Propagation Solver (incremental: caches baseline towers & solves proposed towers separately!)
-  const triggerGpuSolve = (resolution: number) => {
+  // 7. Run GPU RF Propagation Solver (incremental + progressive high-res refinement using 24 m visual DEM)
+  const triggerGpuSolve = (
+    resolution: number,
+    opts?: { diffStepM?: number; diffMaxSteps?: number; silent?: boolean }
+  ) => {
     const st = useSimStore.getState();
-    const dem = st.demGrid;
-    if (!dem) return;
+    const regionalDem = st.demGrid;
+    if (!regionalDem) return;
 
     const t0 = performance.now();
     const seq = ++solveSeqRef.current;
-    st.setSolving(true);
+    if (!opts?.silent) st.setSolving(true);
     const activeTowers = st.proposedTowers.map((t) =>
       transientDragState.isDragging && transientDragState.draggingTowerId === t.id
         ? {
@@ -1434,16 +1472,31 @@ export function MapViewport() {
         : t
     );
 
-    const baselineTowers = buildExistingBaselineTowers(dem);
+    // Prefer the 24 m/px visual DEM (2600x2150) for RF raymarching whenever every active tower lies inside it
+    const vDem = visualDemRef.current;
+    const allInsideVisual =
+      vDem !== null &&
+      activeTowers.every(
+        (t) =>
+          !t.enabled ||
+          (t.lng >= vDem.bounds.minLng + 0.004 &&
+            t.lng <= vDem.bounds.maxLng - 0.004 &&
+            t.lat >= vDem.bounds.minLat + 0.004 &&
+            t.lat <= vDem.bounds.maxLat - 0.004)
+      );
+    const solveDem = allInsideVisual && vDem ? vDem : regionalDem;
+    const baselineTowers = buildExistingBaselineTowers(solveDem);
 
     // Each tower is solved on its own: the map shows them combined, the people count needs them apart
     sharedGpuSolver
       .solveEach({
         towers: [...baselineTowers, ...activeTowers],
-        dem,
+        dem: solveDem,
         env: st.rfEnv,
         bounds: RF_COVERAGE_BOUNDS,
         resolution,
+        diffStepM: opts?.diffStepM,
+        diffMaxSteps: opts?.diffMaxSteps,
       })
       .then((solved) => {
         if (seq !== solveSeqRef.current) return;
@@ -1507,20 +1560,47 @@ export function MapViewport() {
   useEffect(() => {
     if (!demGrid) return;
     if (solveTimerRef.current) window.clearTimeout(solveTimerRef.current);
+    if (refineTimerRef.current) window.clearTimeout(refineTimerRef.current);
+
+    const profile = getSignalResolutionProfile(rfEnv.signalResolution);
+    const scheduleRefine = (delayMs: number) => {
+      if (profile.grid <= 640 && profile.diffStepM >= 50) return;
+      refineTimerRef.current = window.setTimeout(() => {
+        if (transientDragState.isDragging) return;
+        triggerGpuSolve(profile.grid, {
+          diffStepM: profile.diffStepM,
+          diffMaxSteps: profile.diffMaxSteps,
+          silent: true,
+        });
+      }, delayMs);
+    };
+
     if (!hasSolvedOnceRef.current) {
-      // Immediate first solve on boot (0 ms debounce)
+      // Immediate fast first pass on boot (0 ms debounce), then seamless refined high-res upgrade
       hasSolvedOnceRef.current = true;
-      triggerGpuSolve(640);
+      triggerGpuSolve(640, { diffStepM: 50, diffMaxSteps: 160 });
+      scheduleRefine(100);
       return;
     }
     solveTimerRef.current = window.setTimeout(() => {
-      triggerGpuSolve(640);
+      if (profile.grid <= 1024) {
+        // Post-boot edits reuse cached unchanged towers, so 1024² solves directly in one crisp pass
+        triggerGpuSolve(profile.grid, {
+          diffStepM: profile.diffStepM,
+          diffMaxSteps: profile.diffMaxSteps,
+        });
+      } else {
+        triggerGpuSolve(640, { diffStepM: 50, diffMaxSteps: 160 });
+        scheduleRefine(140);
+      }
     }, 45);
     return () => {
       if (solveTimerRef.current) window.clearTimeout(solveTimerRef.current);
+      if (refineTimerRef.current) window.clearTimeout(refineTimerRef.current);
     };
   }, [
     demGrid,
+    visualDemVersion,
     proposedTowers,
     rfEnv.model,
     rfEnv.rainCondition,
@@ -1532,6 +1612,7 @@ export function MapViewport() {
     rfEnv.rxHeightAglM,
     rfEnv.earthKFactor,
     rfEnv.coverageRadiusKm,
+    rfEnv.signalResolution,
   ]);
 
   // Update comparison mode / split screen immediately without re-running GPU solver
@@ -1678,7 +1759,7 @@ export function MapViewport() {
       bearing: -14,
       maxZoom: 12.6,
     });
-    if (cam) map.flyTo({ ...cam, pitch: 46, bearing: -14, duration: 1500, essential: true });
+    if (cam) map.flyTo({ ...cam, pitch: 60, bearing: -14, duration: 1500, essential: true });
   }, [fitRequest]);
 
   // 9. Sync Three.js 3D Futuristic Towers, Sector Lobes & Curved-Earth Fresnel Layer
@@ -1780,7 +1861,8 @@ export function MapViewport() {
           const now = performance.now();
           if (now - lastDragSolve > 90) {
             lastDragSolve = now;
-            triggerGpuSolve(192);
+            if (refineTimerRef.current) window.clearTimeout(refineTimerRef.current);
+            triggerGpuSolve(192, { diffStepM: 50, diffMaxSteps: 160 });
             solveFeeds();
           }
         });
@@ -1859,7 +1941,7 @@ export function MapViewport() {
         el.style.display = 'block';
         el.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          useSimStore.getState().flyToCoords(brgy.lng, brgy.lat, 13.2, 56);
+          useSimStore.getState().flyToCoords(brgy.lng, brgy.lat, 13.8, 76, -20);
         });
         marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
           .setLngLat([brgy.lng, brgy.lat])

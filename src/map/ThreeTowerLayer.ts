@@ -104,11 +104,11 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     }
 
     // 3-point architectural lighting rig for brushed titanium & obsidian spires
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 1.15);
-    const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.05);
-    keyLight.position.set(-1600, 1800, 2800);
-    const rimLight = new THREE.DirectionalLight(0x38d9f5, 0.95);
-    rimLight.position.set(1800, -1400, 1200);
+    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x0b1624, 1.25);
+    const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.25);
+    keyLight.position.set(-1800, 1900, 2200);
+    const rimLight = new THREE.DirectionalLight(0x38d9f5, 1.15);
+    rimLight.position.set(1800, -1400, 1400);
 
     this.scene.add(
       hemi,
@@ -461,11 +461,23 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     plinthUpper.position.z = 14;
     group.add(plinthUpper);
 
-    // Glowing hexagonal base collar ring
+    // Glowing hexagonal base collar ring + soft architectural ground aura for eye-level presence
     const baseCollarGeo = new THREE.RingGeometry(43, 49, 6);
     const baseCollar = new THREE.Mesh(baseCollarGeo, glowMat);
     baseCollar.position.z = 5;
     group.add(baseCollar);
+
+    const groundAuraGeo = new THREE.RingGeometry(48, isSelected ? 105 : 82, 36);
+    const groundAuraMat = new THREE.MeshBasicMaterial({
+      color: primaryAccent,
+      transparent: true,
+      opacity: (isSelected ? 0.16 : 0.1) * opacityScale,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const groundAura = new THREE.Mesh(groundAuraGeo, groundAuraMat);
+    groundAura.position.z = 3;
+    group.add(groundAura);
 
     // Outer precision telemetry reticle (slowly rotates on selected tower)
     const reticleGroup = new THREE.Group();
@@ -778,16 +790,33 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     beaconCore.position.z = deckZ + 40;
     group.add(beaconCore);
 
-    const beaconAuraGeo = new THREE.SphereGeometry(15, 16, 16);
+    const beaconAuraGeo = new THREE.SphereGeometry(16, 18, 18);
     const beaconAuraMat = new THREE.MeshBasicMaterial({
       color: primaryAccent,
       transparent: true,
-      opacity: (isSelected ? 0.34 : 0.22) * opacityScale,
+      opacity: (isSelected ? 0.38 : 0.24) * opacityScale,
       depthWrite: false,
     });
     const beaconAura = new THREE.Mesh(beaconAuraGeo, beaconAuraMat);
     beaconAura.position.z = deckZ + 40;
     group.add(beaconAura);
+
+    // Subtle tapered zenith beacon plume so ridge spires read monumentally on the eye-level horizon
+    if (!dimmed) {
+      const plumeH = isSelected ? 115 : 78;
+      const plumeGeo = new THREE.CylinderGeometry(0.4, isSelected ? 7.5 : 5.5, plumeH, 12, 1, true);
+      plumeGeo.rotateX(Math.PI / 2);
+      const plumeMat = new THREE.MeshBasicMaterial({
+        color: primaryAccent,
+        transparent: true,
+        opacity: isSelected ? 0.18 : 0.11,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const plume = new THREE.Mesh(plumeGeo, plumeMat);
+      plume.position.z = deckZ + 40 + plumeH * 0.5;
+      group.add(plume);
+    }
 
     if (!dimmed) {
       this.beaconGlows.push({

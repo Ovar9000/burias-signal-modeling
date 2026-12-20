@@ -6,8 +6,12 @@ import { DEFAULT_K_FACTOR } from '../src/rf/constants';
 import { decodeBdemBuffer, sampleDemElevation, type DemGrid } from '../src/rf/demLoader';
 import {
   combineCoverageResults,
+  getSignalResolutionProfile,
   GpuRfSolver,
+  sampleCoverageRsrp,
+  sampleCoverageRsrpSmooth,
 } from '../src/rf/gpuSolver';
+import { diffractionSampleCount } from '../src/rf/propagation';
 import type { ProposedTower, RFEnvironmentConfig } from '../src/types/rf';
 
 const DATA_DIR = path.resolve(process.cwd(), 'public', 'data');
@@ -166,5 +170,36 @@ describe('Pre-baked DEM Binaries, Contours & Incremental RF Solver Parity', () =
       }
       expect(maxDiff).toBeLessThan(0.001);
     }
+  });
+
+  it('refines diffraction sampling & bilinear cursor RSRP across high/ultra resolution profiles', async () => {
+    const std = getSignalResolutionProfile('standard');
+    const hi = getSignalResolutionProfile('high');
+    const ultra = getSignalResolutionProfile('ultra');
+
+    expect(hi.grid).toBeGreaterThan(std.grid);
+    expect(ultra.grid).toBeGreaterThan(hi.grid);
+    expect(hi.diffStepM).toBeLessThan(std.diffStepM);
+    expect(ultra.diffStepM).toBeLessThan(hi.diffStepM);
+    expect(diffractionSampleCount(10_000, hi.diffStepM, hi.diffMaxSteps)).toBeGreaterThan(
+      diffractionSampleCount(10_000, std.diffStepM, std.diffMaxSteps)
+    );
+
+    // Smooth bilinear probe lies monotonically between neighboring cells and matches grid nodes exactly
+    const cov = {
+      backend: 'cpu' as const,
+      width: 2,
+      height: 2,
+      bounds: { minLng: 0, maxLng: 1, minLat: 0, maxLat: 1 },
+      rsrpGrid: new Float32Array([-70, -90, -80, -100]),
+      imageDataUrl: '',
+      computeMs: 0,
+      sectorCount: 1,
+      landMask: new Uint8Array([1, 1, 1, 1]),
+    };
+    expect(sampleCoverageRsrpSmooth(cov, 0, 1)).toBeCloseTo(-70, 5);
+    expect(sampleCoverageRsrpSmooth(cov, 1, 0)).toBeCloseTo(-100, 5);
+    expect(sampleCoverageRsrpSmooth(cov, 0.5, 0.5)).toBeCloseTo(-85, 5);
+    expect(sampleCoverageRsrp(cov, 0, 1)).toBe(-70);
   });
 });

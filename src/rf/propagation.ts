@@ -664,9 +664,13 @@ export function calcPlaneEarthSeaLossDb(
   return Math.max(calcFsplDb(d, frequencyMHz), twoRay);
 }
 
-/** Number of terrain samples along a path: roughly one per 50 m (DEM spacing), 16..160. */
-export function diffractionSampleCount(distanceM: number): number {
-  return Math.max(16, Math.min(160, Math.ceil(distanceM / 50)));
+/** Number of terrain samples along a path: roughly one per `stepM` (default 50 m), clamped to 16..`maxSteps`. */
+export function diffractionSampleCount(
+  distanceM: number,
+  stepM = 50,
+  maxSteps = 160
+): number {
+  return Math.max(16, Math.min(maxSteps, Math.ceil(distanceM / Math.max(stepM, 5))));
 }
 
 /**

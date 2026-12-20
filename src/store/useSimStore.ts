@@ -134,7 +134,10 @@ export interface SimState {
   setSplitPercent: (pct: number) => void;
   setBasemapStyle: (style: BasemapStyle) => void;
   flyToPreset: (presetId: string) => void;
-  flyToCoords: (lng: number, lat: number, zoom?: number, pitch?: number) => void;
+  flyToCoords: (lng: number, lat: number, zoom?: number, pitch?: number, bearing?: number) => void;
+  /** Low views: the ridge first, then the town towers, and back again */
+  flyToNextEyeLevel: () => void;
+  flyToEyeLevelTower: (towerId: string) => void;
 
   setDemGrid: (grid: DemGrid) => void;
   setDemStatus: (status: 'loading' | 'ready' | 'error') => void;
@@ -305,6 +308,7 @@ export const useSimStore = create<SimState>((set, get) => ({
     terrainExaggeration: 2.0,
     showContours: true,
     dramaticRelief: true,
+    signalResolution: 'high',
   },
 
   feedSettings: {
@@ -379,8 +383,9 @@ export const useSimStore = create<SimState>((set, get) => ({
     });
   },
 
-  flyToCoords: (lng, lat, zoom = 13.2, pitch = 58) => {
+  flyToCoords: (lng, lat, zoom = 13.6, pitch = 74, bearing = -18) => {
     set({
+      activeCameraPresetId: 'custom-fly',
       cameraRequest: {
         id: 'custom-fly',
         label: 'Custom Focus',
@@ -388,7 +393,33 @@ export const useSimStore = create<SimState>((set, get) => ({
         center: [lng, lat],
         zoom,
         pitch,
-        bearing: -12,
+        bearing,
+        nonce: Date.now(),
+      },
+    });
+  },
+
+  flyToNextEyeLevel: () => {
+    const onRidge = get().activeCameraPresetId === 'eye-level-ridge';
+    get().flyToPreset(onRidge ? 'eye-level-town' : 'eye-level-ridge');
+  },
+
+  flyToEyeLevelTower: (towerId) => {
+    const t = get().proposedTowers.find((x) => x.id === towerId);
+    if (!t) return;
+    // Aim along the primary directional sector if directional, otherwise sweep SE along Burias spine
+    const primary = t.sectors.find((s) => s.enabled && s.horizontalBeamwidthDeg < 350);
+    const bearing = primary ? primary.azimuthDeg : 142;
+    set({
+      activeCameraPresetId: 'eye-level-tower',
+      cameraRequest: {
+        id: 'eye-level-tower',
+        label: `${t.name} Eye-Level`,
+        shortLabel: 'Eye-level',
+        center: [t.lng, t.lat],
+        zoom: 16,
+        pitch: 84,
+        bearing,
         nonce: Date.now(),
       },
     });

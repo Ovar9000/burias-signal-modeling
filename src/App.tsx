@@ -76,6 +76,12 @@ export function App() {
         st.setComparisonMode(next);
       } else if (k === '4' && st.appMode !== 'lgu') {
         st.setMethodologyOpen(true);
+      } else if (k === 'e' && st.appMode !== 'lgu') {
+        if (st.inspectorPanel === 'tower' && st.selectedTowerId) {
+          st.flyToEyeLevelTower(st.selectedTowerId);
+        } else {
+          st.flyToNextEyeLevel();
+        }
       }
     };
 

@@ -30,8 +30,8 @@ struct GridParams {
   rxHeightAglM: f32,
   kFactor: f32,
   maxRadiusM: f32,
-  pad0: f32,
-  pad1: f32,
+  diffStepM: f32,          // Terrain raymarch spacing (m), e.g. 50 / 25 / 18
+  diffMaxSteps: u32,       // Max terrain samples per ray (16..384)
   pad2: f32,
 };
 
@@ -300,7 +300,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var arrAngleRad: f32 = atan(max(0.0, (sec.txAmslM - rxAmslM) / distM));
 
     if (params.diffractionEnabled == 1u && distM > 120.0) {
-      let steps: u32 = u32(clamp(ceil(distM / 50.0), 16.0, 160.0));
+      let stepM = max(params.diffStepM, 5.0);
+      let maxSt = f32(clamp(params.diffMaxSteps, 16u, 384u));
+      let steps: u32 = u32(clamp(ceil(distM / stepM), 16.0, maxSt));
       let nF = f32(steps + 1u);
       let invSteps = 1.0 / f32(steps);
       let txGx = (sec.lng - params.demMinLng) * demScaleX;
