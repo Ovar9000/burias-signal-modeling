@@ -41,6 +41,8 @@ function Scorecard({ served }: { served: PopulationServed }) {
   const [expanded, setExpanded] = useState(false);
   const comparisonMode = useSimStore((s) => s.comparisonMode);
   const flyToCoords = useSimStore((s) => s.flyToCoords);
+  const highlightedBarangayId = useSimStore((s) => s.highlightedBarangayId);
+  const setHighlightedBarangayId = useSimStore((s) => s.setHighlightedBarangayId);
   const headlineOnly = useSimStore((s) => s.backhaulOpen);
 
   const showToday = comparisonMode === 'before';
@@ -99,31 +101,45 @@ function Scorecard({ served }: { served: PopulationServed }) {
             <span>{showToday ? 'Today' : 'Today, then new'}</span>
           </div>
           <div className="overflow-y-auto rf-scroll pb-1">
-            {visibleRows.map(({ barangay, before, after, gain: g }) => (
-              <button
-                key={barangay.id}
-                type="button"
-                title={`Show ${barangay.name} on the map`}
-                onClick={() => flyToCoords(barangay.lng, barangay.lat, 13.2, 56)}
-                className="w-full px-5 py-[7px] flex items-center gap-2.5 hover:bg-[var(--glass-surface-hover)] text-left cursor-pointer spatial-transition"
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: colorForCoveragePct(showToday ? before : after) }}
-                />
-                <span className="flex-1 text-[13px] text-[var(--ink-primary)] truncate">
-                  {barangay.name}
-                </span>
-                {!showToday && g > 0 && <span className="text-[12px] text-[var(--ink-muted)]">{before}%</span>}
-                <span
-                  className={`w-[38px] text-right text-[13px] font-medium ${
-                    !showToday && g > 0 ? 'text-[var(--gain-ink)]' : 'text-[var(--ink-primary)]'
+            {visibleRows.map(({ barangay, before, after, gain: g }) => {
+              const isHighlighted = highlightedBarangayId === barangay.id;
+              return (
+                <button
+                  key={barangay.id}
+                  type="button"
+                  title={`Show ${barangay.name} on the map`}
+                  onMouseEnter={() => setHighlightedBarangayId(barangay.id)}
+                  onMouseLeave={() =>
+                    setHighlightedBarangayId(
+                      useSimStore.getState().highlightedBarangayId === barangay.id ? null : useSimStore.getState().highlightedBarangayId
+                    )
+                  }
+                  onClick={() => {
+                    setHighlightedBarangayId(barangay.id);
+                    flyToCoords(barangay.lng, barangay.lat, 13.4, 68);
+                  }}
+                  className={`w-full px-5 py-[7px] flex items-center gap-2.5 text-left cursor-pointer spatial-transition ${
+                    isHighlighted ? 'bg-[var(--glass-surface-hover)]' : 'hover:bg-[var(--glass-surface-hover)]'
                   }`}
                 >
-                  {showToday ? before : after}%
-                </span>
-              </button>
-            ))}
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: colorForCoveragePct(showToday ? before : after) }}
+                  />
+                  <span className="flex-1 text-[13px] text-[var(--ink-primary)] truncate">
+                    {barangay.name}
+                  </span>
+                  {!showToday && g > 0 && <span className="text-[12px] text-[var(--ink-muted)]">{before}%</span>}
+                  <span
+                    className={`w-[38px] text-right text-[13px] font-medium ${
+                      !showToday && g > 0 ? 'text-[var(--gain-ink)]' : 'text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {showToday ? before : after}%
+                  </span>
+                </button>
+              );
+            })}
           </div>
           {rows.length > 5 && (
             <button

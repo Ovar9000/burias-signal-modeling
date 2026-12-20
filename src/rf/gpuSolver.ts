@@ -548,7 +548,15 @@ export class GpuRfSolver {
       this.towerCache.clear();
       this.towerCacheDem = params.dem;
     }
-    const { heatmapOpacity: _o, terrainExaggeration: _t, showContours: _c, dramaticRelief: _r, ...rf } = params.env;
+    const {
+      heatmapOpacity: _o,
+      terrainExaggeration: _t,
+      showContours: _c,
+      showRoads: _rd,
+      showBarangayBoundaries: _bb,
+      dramaticRelief: _r,
+      ...rf
+    } = params.env;
     const resProf = getSignalResolutionProfile(params.env.signalResolution);
     const diffStepM = params.diffStepM ?? resProf.diffStepM;
     const diffMaxSteps = params.diffMaxSteps ?? resProf.diffMaxSteps;

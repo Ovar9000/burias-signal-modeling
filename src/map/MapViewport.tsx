@@ -323,6 +323,10 @@ export function MapViewport() {
   const [visualDemVersion, setVisualDemVersion] = useState(0);
   const contoursDataRef = useRef<GeoJSON.FeatureCollection | null>(null);
   const [contoursVersion, setContoursVersion] = useState(0);
+  const barangaysDataRef = useRef<GeoJSON.FeatureCollection | null>(null);
+  const [barangaysVersion, setBarangaysVersion] = useState(0);
+  const roadsDataRef = useRef<GeoJSON.FeatureCollection | null>(null);
+  const [roadsVersion, setRoadsVersion] = useState(0);
   const [terrainFieldVersion, setTerrainFieldVersion] = useState(0);
   const terrainUrlsRef = useRef<string[]>([]);
   const declutterFnRef = useRef<(() => void) | null>(null);
@@ -331,6 +335,7 @@ export function MapViewport() {
 
   const proposedTowers = useSimStore((s) => s.proposedTowers);
   const selectedTowerId = useSimStore((s) => s.selectedTowerId);
+  const highlightedBarangayId = useSimStore((s) => s.highlightedBarangayId);
   const rfEnv = useSimStore((s) => s.rfEnv);
   const demGrid = useSimStore((s) => s.demGrid);
   const existingTowers = useSimStore((s) => s.existingTowers);
@@ -421,6 +426,25 @@ export function MapViewport() {
         // Will fall back dynamically once visualDem loads
       });
 
+    // Fetch pre-baked NAMRIA/PSA barangay boundaries & OpenStreetMap Burias roads in parallel
+    fetch('/data/burias-barangays.geojson')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((fc: GeoJSON.FeatureCollection | null) => {
+        if (cancelled || !fc) return;
+        barangaysDataRef.current = fc;
+        setBarangaysVersion((v) => v + 1);
+      })
+      .catch((err) => console.warn('Failed to load barangay boundaries:', err));
+
+    fetch('/data/burias-roads.geojson')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((fc: GeoJSON.FeatureCollection | null) => {
+        if (cancelled || !fc) return;
+        roadsDataRef.current = fc;
+        setRoadsVersion((v) => v + 1);
+      })
+      .catch((err) => console.warn('Failed to load OSM roads:', err));
+
     fetch('/data/mcc515_300km.geojson')
       .then((r) => r.json())
       .then((fc) => {
@@ -485,7 +509,7 @@ export function MapViewport() {
             ],
             tileSize: 256,
             maxzoom: 16,
-            attribution: 'Esri Dark Gray Canvas · AWS Mapzen Terrarium DEM · OpenCelliD MCC 515',
+            attribution: 'Esri Dark Gray Canvas · AWS Terrarium DEM · OpenStreetMap · NAMRIA/PSA · OpenCelliD',
           },
           'esri-satellite': {
             type: 'raster',
@@ -494,7 +518,7 @@ export function MapViewport() {
             ],
             tileSize: 256,
             maxzoom: 17,
-            attribution: 'Esri World Imagery · AWS Mapzen Terrarium DEM · OpenCelliD MCC 515',
+            attribution: 'Esri World Imagery · AWS Terrarium DEM · OpenStreetMap · NAMRIA/PSA · OpenCelliD',
           },
           'terrarium-dem': {
             type: 'raster-dem',
@@ -511,6 +535,14 @@ export function MapViewport() {
             maxzoom: 13,
           },
           'burias-contours': {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          },
+          'burias-barangays': {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          },
+          'burias-roads': {
             type: 'geojson',
             data: { type: 'FeatureCollection', features: [] },
           },
@@ -623,6 +655,258 @@ export function MapViewport() {
             paint: {
               'line-color': 'rgba(242, 206, 126, 0.72)',
               'line-width': 1.4,
+            },
+          },
+          // Indicative NAMRIA/PSA Barangay & Municipal Boundaries (44 barangays of San Pascual & Claveria)
+          {
+            id: 'burias-barangay-highlight-fill',
+            type: 'fill',
+            source: 'burias-barangays',
+            filter: ['all', ['==', ['get', 'kind'], 'barangay'], ['==', ['get', 'id'], '']],
+            paint: {
+              'fill-color': '#ecc058',
+              'fill-opacity': 0.16,
+            },
+          },
+          {
+            id: 'burias-barangay-outer-line',
+            type: 'line',
+            source: 'burias-barangays',
+            minzoom: 8.8,
+            filter: ['==', ['get', 'kind'], 'barangay'],
+            paint: {
+              'line-color': 'rgba(255, 255, 255, 0.24)',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 13, 1.15, 16, 1.6],
+            },
+          },
+          {
+            id: 'burias-barangay-seam-casing',
+            type: 'line',
+            source: 'burias-barangays',
+            minzoom: 8.5,
+            filter: ['==', ['get', 'kind'], 'barangay-seam'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(6, 14, 22, 0.72)',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 2.6, 12, 3.6, 15, 4.8],
+            },
+          },
+          {
+            id: 'burias-barangay-seam-line',
+            type: 'line',
+            source: 'burias-barangays',
+            minzoom: 8.5,
+            filter: ['==', ['get', 'kind'], 'barangay-seam'],
+            layout: {
+              'line-cap': 'butt',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(252, 250, 240, 0.92)',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.1, 12, 1.65, 15, 2.3],
+              'line-dasharray': [5, 3],
+            },
+          },
+          {
+            id: 'burias-municipality-casing',
+            type: 'line',
+            source: 'burias-barangays',
+            minzoom: 8.0,
+            filter: ['==', ['get', 'kind'], 'municipality-divider'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(6, 14, 22, 0.85)',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 8.5, 3.8, 12, 5.2, 15, 6.4],
+            },
+          },
+          {
+            id: 'burias-municipality-line',
+            type: 'line',
+            source: 'burias-barangays',
+            minzoom: 8.0,
+            filter: ['==', ['get', 'kind'], 'municipality-divider'],
+            layout: {
+              'line-cap': 'butt',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': '#f5cc6a',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 8.5, 1.9, 12, 2.7, 15, 3.4],
+              'line-dasharray': [8, 3, 2, 3],
+            },
+          },
+          {
+            id: 'burias-barangay-highlight-casing',
+            type: 'line',
+            source: 'burias-barangays',
+            filter: ['all', ['==', ['get', 'kind'], 'barangay'], ['==', ['get', 'id'], '']],
+            layout: {
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(255, 255, 255, 0.9)',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4.2, 13, 5.6, 16, 6.8],
+            },
+          },
+          {
+            id: 'burias-barangay-highlight-line',
+            type: 'line',
+            source: 'burias-barangays',
+            filter: ['all', ['==', ['get', 'kind'], 'barangay'], ['==', ['get', 'id'], '']],
+            layout: {
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': '#f5cc6a',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 9, 2.2, 13, 3.2, 16, 4.0],
+            },
+          },
+          // Real OpenStreetMap Road Network (rural tracks, local town streets, inter-barangay collectors & highways)
+          {
+            id: 'burias-tracks-casing',
+            type: 'line',
+            source: 'burias-roads',
+            minzoom: 11.3,
+            filter: ['==', ['get', 'class'], 'track'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(10, 18, 26, 0.52)',
+              'line-width': ['interpolate', ['exponential', 1.4], ['zoom'], 11.3, 1.4, 14, 2.6, 16, 4.0],
+            },
+          },
+          {
+            id: 'burias-tracks-line',
+            type: 'line',
+            source: 'burias-roads',
+            minzoom: 11.3,
+            filter: ['==', ['get', 'class'], 'track'],
+            layout: {
+              'line-cap': 'butt',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(232, 218, 192, 0.82)',
+              'line-width': ['interpolate', ['exponential', 1.4], ['zoom'], 11.3, 0.7, 14, 1.35, 16, 2.1],
+              'line-dasharray': [2.4, 2.0],
+            },
+          },
+          {
+            id: 'burias-roads-local-casing',
+            type: 'line',
+            source: 'burias-roads',
+            minzoom: 10.6,
+            filter: ['==', ['get', 'class'], 'local'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(10, 18, 28, 0.72)',
+              'line-width': ['interpolate', ['exponential', 1.45], ['zoom'], 10.6, 1.7, 13, 3.2, 16, 6.2],
+            },
+          },
+          {
+            id: 'burias-roads-local-line',
+            type: 'line',
+            source: 'burias-roads',
+            minzoom: 10.6,
+            filter: ['==', ['get', 'class'], 'local'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': '#e8eff5',
+              'line-width': ['interpolate', ['exponential', 1.45], ['zoom'], 10.6, 0.85, 13, 1.75, 16, 3.8],
+            },
+          },
+          {
+            id: 'burias-roads-collector-casing',
+            type: 'line',
+            source: 'burias-roads',
+            minzoom: 9.0,
+            filter: ['==', ['get', 'class'], 'collector'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(9, 16, 24, 0.82)',
+              'line-width': ['interpolate', ['exponential', 1.45], ['zoom'], 9, 2.1, 12, 3.7, 15, 6.2],
+            },
+          },
+          {
+            id: 'burias-roads-collector-line',
+            type: 'line',
+            source: 'burias-roads',
+            minzoom: 9.0,
+            filter: ['==', ['get', 'class'], 'collector'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': '#f9f2df',
+              'line-width': ['interpolate', ['exponential', 1.45], ['zoom'], 9, 1.0, 12, 2.1, 15, 3.8],
+            },
+          },
+          {
+            id: 'burias-roads-arterial-casing',
+            type: 'line',
+            source: 'burias-roads',
+            minzoom: 8.4,
+            filter: ['==', ['get', 'class'], 'arterial'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': 'rgba(9, 16, 24, 0.88)',
+              'line-width': ['interpolate', ['exponential', 1.45], ['zoom'], 8.4, 2.6, 12, 4.6, 15, 7.6],
+            },
+          },
+          {
+            id: 'burias-roads-arterial-line',
+            type: 'line',
+            source: 'burias-roads',
+            minzoom: 8.4,
+            filter: ['==', ['get', 'class'], 'arterial'],
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': '#fde293',
+              'line-width': ['interpolate', ['exponential', 1.45], ['zoom'], 8.4, 1.35, 12, 2.7, 15, 4.8],
+            },
+          },
+          {
+            id: 'burias-road-labels',
+            type: 'symbol',
+            source: 'burias-roads',
+            minzoom: 12.2,
+            filter: ['has', 'name'],
+            layout: {
+              'symbol-placement': 'line',
+              'symbol-spacing': 320,
+              'text-field': ['get', 'name'],
+              'text-size': ['interpolate', ['linear'], ['zoom'], 12.2, 9.5, 15, 11.5],
+              'text-max-angle': 32,
+              'text-padding': 4,
+            },
+            paint: {
+              'text-color': '#f8fafc',
+              'text-halo-color': '#09131d',
+              'text-halo-width': 1.6,
             },
           },
           {
@@ -902,6 +1186,8 @@ export function MapViewport() {
       }
       if (hitId) {
         st.selectTower(hitId);
+      } else if (st.highlightedBarangayId) {
+        st.setHighlightedBarangayId(null);
       }
     });
 
@@ -1118,6 +1404,119 @@ export function MapViewport() {
     setPaint('burias-peak-labels', 'text-halo-color', contourStyle.halo);
     setPaint('burias-coastline-line', 'line-color', contourStyle.coast);
     setPaint('burias-coastline-line', 'line-width', look === 'night' ? 1.4 : 0.9);
+
+    // Sync Barangay Boundary layers (visibility + look/theme contrast)
+    const bgyVis = rfEnv.showBarangayBoundaries ?? true;
+    for (const id of [
+      'burias-barangay-highlight-fill',
+      'burias-barangay-outer-line',
+      'burias-barangay-seam-casing',
+      'burias-barangay-seam-line',
+      'burias-municipality-casing',
+      'burias-municipality-line',
+      'burias-barangay-highlight-casing',
+      'burias-barangay-highlight-line',
+    ]) {
+      setVis(id, bgyVis);
+    }
+    const bgyStyle =
+      look === 'night'
+        ? {
+            outer: 'rgba(186, 224, 245, 0.28)',
+            seamCasing: 'rgba(5, 12, 20, 0.78)',
+            seamLine: 'rgba(235, 246, 255, 0.92)',
+            muniCasing: 'rgba(5, 12, 20, 0.88)',
+            muniLine: '#f5cc6a',
+            hiColor: '#f5cc6a',
+          }
+        : isLight
+        ? {
+            outer: 'rgba(15, 36, 54, 0.24)',
+            seamCasing: 'rgba(255, 255, 255, 0.82)',
+            seamLine: 'rgba(15, 36, 54, 0.88)',
+            muniCasing: 'rgba(255, 255, 255, 0.9)',
+            muniLine: '#9a4f06',
+            hiColor: '#b45309',
+          }
+        : {
+            outer: 'rgba(255, 255, 255, 0.24)',
+            seamCasing: 'rgba(6, 14, 22, 0.76)',
+            seamLine: 'rgba(254, 252, 242, 0.94)',
+            muniCasing: 'rgba(6, 14, 22, 0.88)',
+            muniLine: '#f5cc6a',
+            hiColor: '#f5cc6a',
+          };
+    setPaint('burias-barangay-outer-line', 'line-color', bgyStyle.outer);
+    setPaint('burias-barangay-seam-casing', 'line-color', bgyStyle.seamCasing);
+    setPaint('burias-barangay-seam-line', 'line-color', bgyStyle.seamLine);
+    setPaint('burias-municipality-casing', 'line-color', bgyStyle.muniCasing);
+    setPaint('burias-municipality-line', 'line-color', bgyStyle.muniLine);
+    setPaint('burias-barangay-highlight-fill', 'fill-color', bgyStyle.hiColor);
+    setPaint(
+      'burias-barangay-highlight-casing',
+      'line-color',
+      isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(6, 14, 22, 0.9)'
+    );
+    setPaint('burias-barangay-highlight-line', 'line-color', bgyStyle.hiColor);
+
+    // Sync OSM Road Network layers (visibility + look/theme contrast)
+    const roadVis = rfEnv.showRoads ?? true;
+    for (const id of [
+      'burias-tracks-casing',
+      'burias-tracks-line',
+      'burias-roads-local-casing',
+      'burias-roads-local-line',
+      'burias-roads-collector-casing',
+      'burias-roads-collector-line',
+      'burias-roads-arterial-casing',
+      'burias-roads-arterial-line',
+      'burias-road-labels',
+    ]) {
+      setVis(id, roadVis);
+    }
+    const roadStyle =
+      look === 'night'
+        ? {
+            casing: 'rgba(4, 10, 18, 0.88)',
+            trackCasing: 'rgba(4, 10, 18, 0.6)',
+            arterial: '#fde293',
+            collector: '#dde8f2',
+            local: '#b9cad8',
+            track: 'rgba(182, 198, 212, 0.72)',
+            label: '#eef5f8',
+            halo: '#07111a',
+          }
+        : isLight
+        ? {
+            casing: 'rgba(18, 30, 42, 0.78)',
+            trackCasing: 'rgba(18, 30, 42, 0.45)',
+            arterial: '#ffcf66',
+            collector: '#ffffff',
+            local: '#f1f5f9',
+            track: 'rgba(248, 240, 222, 0.9)',
+            label: '#102436',
+            halo: '#f8fafc',
+          }
+        : {
+            casing: 'rgba(8, 16, 24, 0.85)',
+            trackCasing: 'rgba(8, 16, 24, 0.56)',
+            arterial: '#fde293',
+            collector: '#faf3e2',
+            local: '#e5edf4',
+            track: 'rgba(232, 218, 192, 0.84)',
+            label: '#f8fafc',
+            halo: '#08131d',
+          };
+    setPaint('burias-tracks-casing', 'line-color', roadStyle.trackCasing);
+    setPaint('burias-tracks-line', 'line-color', roadStyle.track);
+    setPaint('burias-roads-local-casing', 'line-color', roadStyle.casing);
+    setPaint('burias-roads-local-line', 'line-color', roadStyle.local);
+    setPaint('burias-roads-collector-casing', 'line-color', roadStyle.casing);
+    setPaint('burias-roads-collector-line', 'line-color', roadStyle.collector);
+    setPaint('burias-roads-arterial-casing', 'line-color', roadStyle.casing);
+    setPaint('burias-roads-arterial-line', 'line-color', roadStyle.arterial);
+    setPaint('burias-road-labels', 'text-color', roadStyle.label);
+    setPaint('burias-road-labels', 'text-halo-color', roadStyle.halo);
     setPaint('burias-relief-layer', 'raster-opacity', 1);
     setPaint('burias-microrelief-layer', 'raster-opacity', 1);
     if (map.getLayer('rf-coverage-layer')) {
@@ -1157,10 +1556,47 @@ export function MapViewport() {
     mapLoaded,
     rfEnv.terrainExaggeration,
     rfEnv.showContours,
+    rfEnv.showRoads,
+    rfEnv.showBarangayBoundaries,
     rfEnv.heatmapOpacity,
     basemapStyle,
     mapTheme,
   ]);
+
+  // 4b-2. Attach pre-baked NAMRIA/PSA barangay boundaries & OpenStreetMap roads
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !barangaysDataRef.current) return;
+    const src = map.getSource('burias-barangays') as maplibregl.GeoJSONSource | undefined;
+    src?.setData(barangaysDataRef.current);
+  }, [mapLoaded, barangaysVersion]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !roadsDataRef.current) return;
+    const src = map.getSource('burias-roads') as maplibregl.GeoJSONSource | undefined;
+    src?.setData(roadsDataRef.current);
+  }, [mapLoaded, roadsVersion]);
+
+  // 4b-3. Highlight focused/hovered barangay polygon outline on the 3D terrain
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded) return;
+    const filter: maplibregl.FilterSpecification = [
+      'all',
+      ['==', ['get', 'kind'], 'barangay'],
+      ['==', ['get', 'id'], highlightedBarangayId ?? ''],
+    ];
+    if (map.getLayer('burias-barangay-highlight-fill')) {
+      map.setFilter('burias-barangay-highlight-fill', filter);
+    }
+    if (map.getLayer('burias-barangay-highlight-casing')) {
+      map.setFilter('burias-barangay-highlight-casing', filter);
+    }
+    if (map.getLayer('burias-barangay-highlight-line')) {
+      map.setFilter('burias-barangay-highlight-line', filter);
+    }
+  }, [mapLoaded, highlightedBarangayId]);
 
   // 4b. Attach pre-baked stitched contours (instant) or compute dynamically as fallback
   useEffect(() => {
@@ -1939,9 +2375,18 @@ export function MapViewport() {
           <span class="spatial-brgy-leader"></span>
         `;
         el.style.display = 'block';
+        el.addEventListener('mouseenter', () => {
+          useSimStore.getState().setHighlightedBarangayId(brgy.id);
+        });
+        el.addEventListener('mouseleave', () => {
+          const st = useSimStore.getState();
+          if (st.highlightedBarangayId === brgy.id) st.setHighlightedBarangayId(null);
+        });
         el.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          useSimStore.getState().flyToCoords(brgy.lng, brgy.lat, 13.8, 76, -20);
+          const st = useSimStore.getState();
+          st.setHighlightedBarangayId(brgy.id);
+          st.flyToCoords(brgy.lng, brgy.lat, 13.8, 76, -20);
         });
         marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
           .setLngLat([brgy.lng, brgy.lat])

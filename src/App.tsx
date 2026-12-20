@@ -54,6 +54,7 @@ export function App() {
         else if (st.placementMode) st.setPlacementMode(false);
         else if (st.backhaulOpen) st.setBackhaulOpen(false);
         else if (st.inspectorPanel !== 'none') st.selectTower(null);
+        else if (st.highlightedBarangayId) st.setHighlightedBarangayId(null);
         return;
       }
 

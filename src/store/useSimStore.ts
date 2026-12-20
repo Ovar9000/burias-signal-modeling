@@ -92,6 +92,7 @@ export interface SimState {
   // Proposed towers
   proposedTowers: ProposedTower[];
   selectedTowerId: string | null;
+  highlightedBarangayId: string | null;
 
   // Existing 300 km MCC 515 towers + imported verified sites
   existingTowers: ExistingTowerFeature[];
@@ -148,6 +149,7 @@ export interface SimState {
   }) => void;
   setSolving: (solving: boolean) => void;
   setCursorTelemetry: (telemetry: CursorTelemetry | null) => void;
+  setHighlightedBarangayId: (id: string | null) => void;
 
   addTower: (lng: number, lat: number, groundElevationM: number) => void;
   updateTower: (id: string, patch: Partial<ProposedTower>) => void;
@@ -281,6 +283,7 @@ export const useSimStore = create<SimState>((set, get) => ({
 
   proposedTowers: INITIAL_TOWERS,
   selectedTowerId: INITIAL_TOWERS[0].id,
+  highlightedBarangayId: null,
 
   existingTowers: [],
   importedTowers: [],
@@ -307,6 +310,8 @@ export const useSimStore = create<SimState>((set, get) => ({
     heatmapOpacity: 0.8,
     terrainExaggeration: 2.0,
     showContours: true,
+    showRoads: true,
+    showBarangayBoundaries: true,
     dramaticRelief: true,
     signalResolution: 'high',
   },
@@ -438,6 +443,7 @@ export const useSimStore = create<SimState>((set, get) => ({
     })),
   setSolving: (solving) => set({ isSolving: solving }),
   setCursorTelemetry: (telemetry) => set({ cursorTelemetry: telemetry }),
+  setHighlightedBarangayId: (id) => set({ highlightedBarangayId: id }),
 
   addTower: (lng, lat, groundElevationM) =>
     set((s) => {

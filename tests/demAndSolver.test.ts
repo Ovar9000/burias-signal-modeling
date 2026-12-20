@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { BURIAS_BARANGAYS } from '../src/data/barangays';
 import { createStandardSiteSectors, STANDARD_SITE } from '../src/data/presets';
 import { DEFAULT_K_FACTOR } from '../src/rf/constants';
 import { decodeBdemBuffer, sampleDemElevation, type DemGrid } from '../src/rf/demLoader';
@@ -201,5 +202,36 @@ describe('Pre-baked DEM Binaries, Contours & Incremental RF Solver Parity', () =
     expect(sampleCoverageRsrpSmooth(cov, 1, 0)).toBeCloseTo(-100, 5);
     expect(sampleCoverageRsrpSmooth(cov, 0.5, 0.5)).toBeCloseTo(-85, 5);
     expect(sampleCoverageRsrp(cov, 0, 1)).toBe(-70);
+  });
+
+  it('validates pre-baked Burias barangay boundaries (all 44 barangays + seams) and OSM roads GeoJSON', () => {
+    const bgyFc = JSON.parse(
+      fs.readFileSync(path.join(DATA_DIR, 'burias-barangays.geojson'), 'utf8')
+    ) as GeoJSON.FeatureCollection;
+    expect(bgyFc.type).toBe('FeatureCollection');
+
+    const polys = bgyFc.features.filter((f) => f.properties?.kind === 'barangay');
+    const seams = bgyFc.features.filter((f) => f.properties?.kind === 'barangay-seam');
+    const divider = bgyFc.features.filter((f) => f.properties?.kind === 'municipality-divider');
+
+    expect(polys).toHaveLength(BURIAS_BARANGAYS.length);
+    const polyIds = new Set(polys.map((f) => String(f.properties?.id)));
+    for (const b of BURIAS_BARANGAYS) {
+      expect(polyIds.has(b.id), `Missing polygon for barangay ${b.id}`).toBe(true);
+    }
+    expect(seams.length).toBeGreaterThanOrEqual(1);
+    expect(divider.length).toBe(1);
+
+    const roadFc = JSON.parse(
+      fs.readFileSync(path.join(DATA_DIR, 'burias-roads.geojson'), 'utf8')
+    ) as GeoJSON.FeatureCollection;
+    expect(roadFc.type).toBe('FeatureCollection');
+    expect(roadFc.features.length).toBeGreaterThan(400);
+
+    const classes = new Set(roadFc.features.map((f) => String(f.properties?.class)));
+    expect(classes.has('arterial')).toBe(true);
+    expect(classes.has('collector')).toBe(true);
+    expect(classes.has('local')).toBe(true);
+    expect(classes.has('track')).toBe(true);
   });
 });

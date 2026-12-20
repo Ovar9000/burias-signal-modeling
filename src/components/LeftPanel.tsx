@@ -553,6 +553,18 @@ export function LeftPanel() {
               onChange={(v) => setRfEnv({ dramaticRelief: v })}
             />
             <ToggleRow
+              label="Barangay boundaries"
+              hint="Clear borders for all 44 barangays and the San Pascual / Claveria line"
+              checked={rfEnv.showBarangayBoundaries ?? true}
+              onChange={(v) => setRfEnv({ showBarangayBoundaries: v })}
+            />
+            <ToggleRow
+              label="Roads & tracks"
+              hint="Island highways, town streets and rural paths (OpenStreetMap)"
+              checked={rfEnv.showRoads ?? true}
+              onChange={(v) => setRfEnv({ showRoads: v })}
+            />
+            <ToggleRow
               label="Topographic contour lines"
               hint="25 m ridges and 100 m index elevation lines"
               checked={rfEnv.showContours}

@@ -91,6 +91,10 @@ export interface RFEnvironmentConfig {
   heatmapOpacity: number;
   terrainExaggeration: number;
   showContours: boolean;
+  /** Real OpenStreetMap road & rural track network draped across Burias Island */
+  showRoads?: boolean;
+  /** Indicative NAMRIA/PSA barangay & municipal boundary borders */
+  showBarangayBoundaries?: boolean;
   /** Low sun, long ridge shadows and rock-toned steep slopes, to show how rugged the land is */
   dramaticRelief: boolean;
   /** RF modeling grid & diffraction raymarch precision (optional for backwards compatibility; defaults to 'high') */

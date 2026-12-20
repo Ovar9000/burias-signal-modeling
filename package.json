@@ -18,7 +18,8 @@
     "data:dem": "python scripts/fetch_burias_dem_pack.py",
     "data:prebake": "python scripts/build_dem_pack_binary.py",
     "data:towers": "python scripts/build_mcc515_towers.py",
-    "data:population": "python scripts/build_population.py"
+    "data:population": "python scripts/build_population.py",
+    "data:overlays": "python scripts/build_map_overlays.py"
   },
   "dependencies": {
     "@vercel/analytics": "2.0.1",
