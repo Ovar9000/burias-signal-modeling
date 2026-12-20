@@ -52,7 +52,7 @@ void main() {
 }
 `;
 
-const BOX_BLUR7_FRAG = `#version 300 es
+const BOX_BLUR4_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uSrc;
 uniform ivec2 uSize;
@@ -61,11 +61,31 @@ out vec4 fragColor;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float sum = 0.0;
-  for (int k = -7; k <= 7; k++) {
+  for (int k = -4; k <= 4; k++) {
     ivec2 q = clamp(p + uDir * k, ivec2(0), uSize - 1);
     sum += texelFetch(uSrc, q, 0).r;
   }
-  fragColor = vec4(sum / 15.0, 0.0, 0.0, 1.0);
+  fragColor = vec4(sum / 9.0, 0.0, 0.0, 1.0);
+}
+`;
+
+const DOWNSAMPLE2_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uSrc;
+uniform ivec2 uSrcSize;
+out vec4 fragColor;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy) * 2;
+  ivec2 p1 = min(uSrcSize - 1, p + ivec2(1, 0));
+  ivec2 p2 = min(uSrcSize - 1, p + ivec2(0, 1));
+  ivec2 p3 = min(uSrcSize - 1, p + ivec2(1, 1));
+  float v = 0.25 * (
+    texelFetch(uSrc, p, 0).r +
+    texelFetch(uSrc, p1, 0).r +
+    texelFetch(uSrc, p2, 0).r +
+    texelFetch(uSrc, p3, 0).r
+  );
+  fragColor = vec4(v, 0.0, 0.0, 1.0);
 }
 `;
 
@@ -75,6 +95,7 @@ uniform sampler2D uRaw;
 uniform sampler2D uElev;
 uniform sampler2D uBroad;
 uniform ivec2 uSize;
+uniform ivec2 uBroadSize;
 uniform vec2 uCellXY;
 out vec4 fragColor;
 
@@ -82,6 +103,19 @@ float fastTanh(float x) {
   float e = exp(-2.0 * abs(x));
   float t = (1.0 - e) / (1.0 + e);
   return x < 0.0 ? -t : t;
+}
+
+float sampleBroadBilinear(ivec2 p) {
+  vec2 pos = (vec2(p) + 0.5) * 0.5 - 0.5;
+  vec2 clamped = clamp(pos, vec2(0.0), vec2(uBroadSize - 1));
+  ivec2 b0 = ivec2(floor(clamped));
+  ivec2 b1 = min(uBroadSize - 1, b0 + 1);
+  vec2 t = clamped - vec2(b0);
+  float v00 = texelFetch(uBroad, b0, 0).r;
+  float v10 = texelFetch(uBroad, ivec2(b1.x, b0.y), 0).r;
+  float v01 = texelFetch(uBroad, ivec2(b0.x, b1.y), 0).r;
+  float v11 = texelFetch(uBroad, b1, 0).r;
+  return mix(mix(v00, v10, t.x), mix(v01, v11, t.x), t.y);
 }
 
 void main() {
@@ -94,7 +128,7 @@ void main() {
   }
 
   float e = texelFetch(uElev, p, 0).r;
-  float b = texelFetch(uBroad, p, 0).r;
+  float b = sampleBroadBilinear(p);
 
   ivec2 pL = ivec2(max(0, p.x - 1), p.y);
   ivec2 pR = ivec2(min(uSize.x - 1, p.x + 1), p.y);
@@ -173,12 +207,18 @@ void main() {
 const JFA_INIT_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uRaw;
+uniform ivec2 uRawSize;
 out vec4 fragColor;
 void main() {
-  ivec2 p = ivec2(gl_FragCoord.xy);
-  float rawH = texelFetch(uRaw, p, 0).r;
-  if (rawH > 0.75) {
-    fragColor = vec4(float(p.x), float(p.y), 0.0, 1.0);
+  ivec2 hp = ivec2(gl_FragCoord.xy);
+  ivec2 p = hp * 2;
+  bool anyLand =
+    texelFetch(uRaw, min(uRawSize - 1, p), 0).r > 0.75 ||
+    texelFetch(uRaw, min(uRawSize - 1, p + ivec2(1, 0)), 0).r > 0.75 ||
+    texelFetch(uRaw, min(uRawSize - 1, p + ivec2(0, 1)), 0).r > 0.75 ||
+    texelFetch(uRaw, min(uRawSize - 1, p + ivec2(1, 1)), 0).r > 0.75;
+  if (anyLand) {
+    fragColor = vec4(float(hp.x), float(hp.y), 0.0, 1.0);
   } else {
     fragColor = vec4(-1.0, -1.0, 0.0, 1.0);
   }
@@ -221,6 +261,7 @@ uniform sampler2D uElev;
 uniform sampler2D uCastSoft;
 uniform sampler2D uSeaSeed;
 uniform ivec2 uSize;
+uniform ivec2 uHalfSize;
 uniform float uCellM;
 uniform float uCapM;
 out vec4 fragColor;
@@ -235,11 +276,26 @@ void main() {
   float shoreDistM = 0.0;
 
   if (!isLand) {
-    vec2 seed = texelFetch(uSeaSeed, p, 0).rg;
-    if (seed.x >= 0.0) {
-      seaDistM = min(uCapM, length(vec2(p) - seed) * uCellM);
+    // Check immediate 5x5 full-res neighborhood first for crisp surf-line accuracy near shore
+    float nearPx = 99.0;
+    for (int dy = -2; dy <= 2; dy++) {
+      for (int dx = -2; dx <= 2; dx++) {
+        ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), uSize - 1);
+        if (texelFetch(uRaw, q, 0).r > 0.75) {
+          nearPx = min(nearPx, length(vec2(float(dx), float(dy))));
+        }
+      }
+    }
+    if (nearPx < 3.0) {
+      seaDistM = nearPx * uCellM;
     } else {
-      seaDistM = uCapM;
+      ivec2 hp = clamp(p / 2, ivec2(0), uHalfSize - 1);
+      vec2 seed = texelFetch(uSeaSeed, hp, 0).rg;
+      if (seed.x >= 0.0) {
+        seaDistM = min(uCapM, length(vec2(p) - (seed * 2.0 + 0.5)) * uCellM);
+      } else {
+        seaDistM = uCapM;
+      }
     }
   } else {
     // Shore distance only needed up to cellM * 2.6 (~3 pixels): exact 7x7 Euclidean search
@@ -255,7 +311,6 @@ void main() {
     shoreDistM = bestPx * uCellM;
   }
 
-  // Encode land flag in sign/value? Better: store land as shoreDistM > 0 (always >= cellM on land, 0 at sea)
   fragColor = vec4(elev, castSoft, seaDistM, isLand ? max(shoreDistM, 0.001) : 0.0);
 }
 `;
@@ -440,16 +495,11 @@ void main() {
 const RENDER_SIGNAL_TINT_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uFieldB;      // w > 0 means land
-uniform sampler2D uAfterRsrp;   // R32F (gridW x gridH), row 0 = north
-uniform sampler2D uBeforeRsrp;  // R32F (gridW x gridH), row 0 = north
+uniform sampler2D uRsrpTex;     // R32F (gridW x gridH), row 0 = north
 uniform ivec2 uFieldSize;
 uniform ivec2 uRsrpSize;
-uniform ivec2 uBeforeSize;
 uniform ivec2 uOutSize;
 uniform int uLook;              // 0=terrain, 1=night, 2=satellite
-uniform int uMode;              // 0=after, 1=before, 2=split
-uniform vec4 uSplitCornersX;    // (pTL, pTR, pBL, pBR)
-uniform float uSplitX;
 uniform float uStrongMin;
 uniform float uUsableMin;
 uniform float uOutdoorMin;
@@ -467,45 +517,45 @@ float cubicCatmull(float p0, float p1, float p2, float p3, float t) {
 }
 
 // Monotonic-clamped bicubic Catmull-Rom RSRP sampling: silky curved iso-contours with zero shadow-edge ringing
-float sampleRsrpRefined(sampler2D tex, ivec2 sz, vec2 frac) {
-  vec2 pos = clamp(frac, 0.0, 1.0) * vec2(sz - 1);
+float sampleRsrpRefined(vec2 frac) {
+  vec2 pos = clamp(frac, 0.0, 1.0) * vec2(uRsrpSize - 1);
   ivec2 p1 = ivec2(floor(pos));
   vec2 t = pos - vec2(p1);
   ivec2 p0 = max(ivec2(0), p1 - 1);
-  ivec2 p2 = min(sz - 1, p1 + 1);
-  ivec2 p3 = min(sz - 1, p1 + 2);
+  ivec2 p2 = min(uRsrpSize - 1, p1 + 1);
+  ivec2 p3 = min(uRsrpSize - 1, p1 + 2);
 
-  float v11 = texelFetch(tex, p1, 0).r;
-  float v21 = texelFetch(tex, ivec2(p2.x, p1.y), 0).r;
-  float v12 = texelFetch(tex, ivec2(p1.x, p2.y), 0).r;
-  float v22 = texelFetch(tex, p2, 0).r;
+  float v11 = texelFetch(uRsrpTex, p1, 0).r;
+  float v21 = texelFetch(uRsrpTex, ivec2(p2.x, p1.y), 0).r;
+  float v12 = texelFetch(uRsrpTex, ivec2(p1.x, p2.y), 0).r;
+  float v22 = texelFetch(uRsrpTex, p2, 0).r;
 
   float r0 = cubicCatmull(
-    texelFetch(tex, ivec2(p0.x, p0.y), 0).r,
-    texelFetch(tex, ivec2(p1.x, p0.y), 0).r,
-    texelFetch(tex, ivec2(p2.x, p0.y), 0).r,
-    texelFetch(tex, ivec2(p3.x, p0.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p0.x, p0.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p1.x, p0.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p2.x, p0.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p3.x, p0.y), 0).r,
     t.x
   );
   float r1 = cubicCatmull(
-    texelFetch(tex, ivec2(p0.x, p1.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p0.x, p1.y), 0).r,
     v11,
     v21,
-    texelFetch(tex, ivec2(p3.x, p1.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p3.x, p1.y), 0).r,
     t.x
   );
   float r2 = cubicCatmull(
-    texelFetch(tex, ivec2(p0.x, p2.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p0.x, p2.y), 0).r,
     v12,
     v22,
-    texelFetch(tex, ivec2(p3.x, p2.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p3.x, p2.y), 0).r,
     t.x
   );
   float r3 = cubicCatmull(
-    texelFetch(tex, ivec2(p0.x, p3.y), 0).r,
-    texelFetch(tex, ivec2(p1.x, p3.y), 0).r,
-    texelFetch(tex, ivec2(p2.x, p3.y), 0).r,
-    texelFetch(tex, ivec2(p3.x, p3.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p0.x, p3.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p1.x, p3.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p2.x, p3.y), 0).r,
+    texelFetch(uRsrpTex, ivec2(p3.x, p3.y), 0).r,
     t.x
   );
 
@@ -515,38 +565,16 @@ float sampleRsrpRefined(sampler2D tex, ivec2 sz, vec2 frac) {
   return clamp(val, lo, hi);
 }
 
-bool useBeforeAt(vec2 frac) {
-  if (uMode == 1) return true;
-  if (uMode == 2) {
-    float leftX = mix(uSplitCornersX.x, uSplitCornersX.z, frac.y);
-    float rightX = mix(uSplitCornersX.y, uSplitCornersX.w, frac.y);
-    return mix(leftX, rightX, frac.x) < uSplitX;
-  }
-  return false;
-}
-
-float sampleRsrpBilinear(sampler2D tex, ivec2 sz, vec2 frac) {
-  vec2 pos = clamp(frac, 0.0, 1.0) * vec2(sz - 1);
+float sampleRsrpFast(vec2 frac) {
+  vec2 pos = clamp(frac, 0.0, 1.0) * vec2(uRsrpSize - 1);
   ivec2 p0 = ivec2(floor(pos));
-  ivec2 p1 = min(sz - 1, p0 + 1);
+  ivec2 p1 = min(uRsrpSize - 1, p0 + 1);
   vec2 t = pos - vec2(p0);
-  float v00 = texelFetch(tex, p0, 0).r;
-  float v10 = texelFetch(tex, ivec2(p1.x, p0.y), 0).r;
-  float v01 = texelFetch(tex, ivec2(p0.x, p1.y), 0).r;
-  float v11 = texelFetch(tex, p1, 0).r;
+  float v00 = texelFetch(uRsrpTex, p0, 0).r;
+  float v10 = texelFetch(uRsrpTex, ivec2(p1.x, p0.y), 0).r;
+  float v01 = texelFetch(uRsrpTex, ivec2(p0.x, p1.y), 0).r;
+  float v11 = texelFetch(uRsrpTex, p1, 0).r;
   return mix(mix(v00, v10, t.x), mix(v01, v11, t.x), t.y);
-}
-
-float evalRsrpAt(vec2 frac, bool isBefore) {
-  return isBefore
-    ? sampleRsrpRefined(uBeforeRsrp, uBeforeSize, frac)
-    : sampleRsrpRefined(uAfterRsrp, uRsrpSize, frac);
-}
-
-float evalRsrpFast(vec2 frac, bool isBefore) {
-  return isBefore
-    ? sampleRsrpBilinear(uBeforeRsrp, uBeforeSize, frac)
-    : sampleRsrpBilinear(uAfterRsrp, uRsrpSize, frac);
 }
 
 void main() {
@@ -557,7 +585,6 @@ void main() {
   vec2 invOut = 1.0 / max(vec2(uOutSize - 1), vec2(1.0));
   vec2 frac = vec2(float(c), float(r)) * invOut;
 
-  // Sub-pixel land/sea coverage from the 2600x2150 visual DEM coastline mask
   vec2 fPos = frac * vec2(uFieldSize - 1);
   ivec2 fp0 = clamp(ivec2(floor(fPos)), ivec2(0), uFieldSize - 1);
   ivec2 fp1 = min(uFieldSize - 1, fp0 + 1);
@@ -569,31 +596,25 @@ void main() {
   float landCov = mix(mix(l00, l10, ft.x), mix(l01, l11, ft.x), ft.y);
   bool isLand = landCov >= 0.5;
 
-  bool isBefore = useBeforeAt(frac);
-  float v = evalRsrpAt(frac, isBefore);
+  float v = sampleRsrpRefined(frac);
 
-  // Sample central differences on the same side of the split screen for smooth analytic anti-aliasing
   vec2 dx = vec2(invOut.x, 0.0);
   vec2 dy = vec2(0.0, invOut.y);
-  float vR = evalRsrpFast(min(vec2(1.0), frac + dx), isBefore);
-  float vL = evalRsrpFast(max(vec2(0.0), frac - dx), isBefore);
-  float vD = evalRsrpFast(min(vec2(1.0), frac + dy), isBefore);
-  float vU = evalRsrpFast(max(vec2(0.0), frac - dy), isBefore);
+  float vR = sampleRsrpFast(min(vec2(1.0), frac + dx));
+  float vL = sampleRsrpFast(max(vec2(0.0), frac - dx));
+  float vD = sampleRsrpFast(min(vec2(1.0), frac + dy));
+  float vU = sampleRsrpFast(max(vec2(0.0), frac - dy));
   float grad = max(length(vec2(vR - vL, vD - vU)) * 0.5, 0.035);
 
-  // Smooth signed pixel distances to the 3 tier thresholds
   float dStrong = (v - uStrongMin) / grad;
   float dUsable = (v - uUsableMin) / grad;
   float dOutdoor = (v - uOutdoorMin) / grad;
 
-  // Early discard over open water well outside outdoor coverage
   if (landCov < 0.02 && dOutdoor < -1.8) {
     fragColor = vec4(0.0);
     return;
   }
 
-  // Exact traffic-light palette (shared with SIGNAL_LEVEL_COLORS & NO_SIGNAL_MAP_COLOR)
-  // Subtle intra-tier richness so core signal strength & ridge falloff remain readable at eye level
   float strongDepth = clamp((v - uStrongMin) / 22.0, 0.0, 1.0);
   float usableDepth = clamp((v - uUsableMin) / max(uStrongMin - uUsableMin, 1.0), 0.0, 1.0);
   float outdoorDepth = clamp((v - uOutdoorMin) / max(uUsableMin - uOutdoorMin, 1.0), 0.0, 1.0);
@@ -603,18 +624,16 @@ void main() {
   vec3 colOutdoor = mix(vec3(224.0, 110.0, 42.0), vec3(244.0, 138.0, 58.0), outdoorDepth);
   vec3 colDead = vec3(104.0, 114.0, 122.0); // NO_SIGNAL_MAP_COLOR
 
-  // Look-dependent alpha [strong, usable, outdoor, dead]
   vec4 lookAlpha = uLook == 0
     ? vec4(215.0, 215.0, 205.0, 120.0)
     : (uLook == 1 ? vec4(200.0, 200.0, 190.0, 80.0) : vec4(175.0, 175.0, 165.0, 95.0));
 
-  // Anti-aliased tier transitions (zero staircase jaggies at eye level)
   float wOutdoor = smoothstep(-0.75, 0.75, dOutdoor);
   float wUsable = smoothstep(-0.75, 0.75, dUsable);
   float wStrong = smoothstep(-0.75, 0.75, dStrong);
 
   vec3 col = colDead;
-  float a255 = lookAlpha.w * landCov; // dead zone wash only on land
+  float a255 = lookAlpha.w * landCov;
 
   col = mix(col, colOutdoor, wOutdoor);
   a255 = mix(a255, lookAlpha.z, wOutdoor);
@@ -625,13 +644,11 @@ void main() {
   col = mix(col, colStrong, wStrong);
   a255 = mix(a255, lookAlpha.x, wStrong);
 
-  // Crisp analytic anti-aliased tier boundary contours (1.1 px stroke on the signal side)
   float edgeStrong = 1.0 - smoothstep(0.35, 1.25, abs(dStrong));
   float edgeUsable = 1.0 - smoothstep(0.35, 1.25, abs(dUsable));
   float edgeOutdoor = 1.0 - smoothstep(0.35, 1.25, abs(dOutdoor));
   float edgeMask = max(edgeStrong, max(edgeUsable, edgeOutdoor));
 
-  // Delicate 6 dB iso-RSRP micro-contours inside active signal zones for fine RF gradient legibility
   float microIso = 0.0;
   if (wOutdoor > 0.5) {
     float stepDb = 6.0;
@@ -648,10 +665,8 @@ void main() {
   float border = float(min(min(r, c), min(uOutSize.y - 1 - r, uOutSize.x - 1 - c))) / featherPx;
   float fade = border >= 1.0 ? 1.0 : border * border * (3.0 - 2.0 * border);
 
-  // Nobody lives on the water: keep its signal a quiet veil so the island stays in front
   float seaScale = mix(0.28, 0.48, edgeMask);
   float surfaceScale = mix(seaScale, 1.0, landCov);
-  // Keep open sea transparent when below outdoor threshold
   float effectiveA = isLand ? a255 : a255 * wOutdoor;
   effectiveA = round(effectiveA * surfaceScale * fade);
 
@@ -660,21 +675,13 @@ void main() {
 }
 `;
 
-export interface SplitScreenGeometry {
-  pTL: number;
-  pTR: number;
-  pBL: number;
-  pBR: number;
-  splitX: number;
-}
-
 export class GpuTerrainRenderer {
   private glCanvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext;
   private vao: WebGLVertexArrayObject | null = null;
   private fbo: WebGLFramebuffer;
 
-  // Persistent 2D output canvases consumed directly by MapLibre CanvasSource (zero PNG encode)
+  // Persistent 2D output canvases consumed directly by MapLibre ImageSource (zero PNG encode)
   readonly baseCanvas: HTMLCanvasElement;
   readonly shadeCanvas: HTMLCanvasElement;
   readonly tintCanvas: HTMLCanvasElement;
@@ -688,9 +695,10 @@ export class GpuTerrainRenderer {
   private fieldReady = false;
   private lastDemRef: DemGrid | null = null;
 
-  // Programs
+  // Programs (compiled & linked in parallel batch to minimize ANGLE/D3D11 cold-start stall)
   private progBinomial: WebGLProgram;
-  private progBox7: WebGLProgram;
+  private progDownsample2: WebGLProgram;
+  private progBox4: WebGLProgram;
   private progShadeField: WebGLProgram;
   private progCastShadow: WebGLProgram;
   private progJfaInit: WebGLProgram;
@@ -700,19 +708,60 @@ export class GpuTerrainRenderer {
   private progRenderShading: WebGLProgram;
   private progRenderTint: WebGLProgram;
 
-  // Cached uniform locations for hot-path render passes
-  private locTint: {
+  private locReady = false;
+  private locBinomial!: { uSrc: WebGLUniformLocation | null; uSize: WebGLUniformLocation | null; uDir: WebGLUniformLocation | null };
+  private locBox4!: { uSrc: WebGLUniformLocation | null; uSize: WebGLUniformLocation | null; uDir: WebGLUniformLocation | null };
+  private locDownsample2!: { uSrc: WebGLUniformLocation | null; uSrcSize: WebGLUniformLocation | null };
+  private locShadeField!: {
+    uRaw: WebGLUniformLocation | null;
+    uElev: WebGLUniformLocation | null;
+    uBroad: WebGLUniformLocation | null;
+    uSize: WebGLUniformLocation | null;
+    uBroadSize: WebGLUniformLocation | null;
+    uCellXY: WebGLUniformLocation | null;
+  };
+  private locCastShadow!: {
+    uRaw: WebGLUniformLocation | null;
+    uElev: WebGLUniformLocation | null;
+    uDrop: WebGLUniformLocation | null;
+    uMaxSteps: WebGLUniformLocation | null;
+  };
+  private locJfaInit!: { uRaw: WebGLUniformLocation | null; uRawSize: WebGLUniformLocation | null };
+  private locJfaStep!: { uSeed: WebGLUniformLocation | null; uSize: WebGLUniformLocation | null; uStep: WebGLUniformLocation | null };
+  private locPackFieldB!: {
+    uRaw: WebGLUniformLocation | null;
+    uElev: WebGLUniformLocation | null;
+    uCastSoft: WebGLUniformLocation | null;
+    uSeaSeed: WebGLUniformLocation | null;
+    uSize: WebGLUniformLocation | null;
+    uHalfSize: WebGLUniformLocation | null;
+    uCellM: WebGLUniformLocation | null;
+    uCapM: WebGLUniformLocation | null;
+  };
+  private locRenderBase!: {
+    uFieldA: WebGLUniformLocation | null;
     uFieldB: WebGLUniformLocation | null;
-    uAfterRsrp: WebGLUniformLocation | null;
-    uBeforeRsrp: WebGLUniformLocation | null;
+    uSize: WebGLUniformLocation | null;
+    uCellM: WebGLUniformLocation | null;
+    uLook: WebGLUniformLocation | null;
+    uIsLight: WebGLUniformLocation | null;
+    uDramatic: WebGLUniformLocation | null;
+  };
+  private locRenderShading!: {
+    uFieldA: WebGLUniformLocation | null;
+    uFieldB: WebGLUniformLocation | null;
+    uSize: WebGLUniformLocation | null;
+    uLook: WebGLUniformLocation | null;
+    uIsLight: WebGLUniformLocation | null;
+    uDramatic: WebGLUniformLocation | null;
+  };
+  private locTint!: {
+    uFieldB: WebGLUniformLocation | null;
+    uRsrpTex: WebGLUniformLocation | null;
     uFieldSize: WebGLUniformLocation | null;
     uRsrpSize: WebGLUniformLocation | null;
-    uBeforeSize: WebGLUniformLocation | null;
     uOutSize: WebGLUniformLocation | null;
     uLook: WebGLUniformLocation | null;
-    uMode: WebGLUniformLocation | null;
-    uSplitCornersX: WebGLUniformLocation | null;
-    uSplitX: WebGLUniformLocation | null;
     uStrongMin: WebGLUniformLocation | null;
     uUsableMin: WebGLUniformLocation | null;
     uOutdoorMin: WebGLUniformLocation | null;
@@ -777,61 +826,136 @@ export class GpuTerrainRenderer {
     this.shadeCtx = this.shadeCanvas.getContext('2d')!;
     this.tintCtx = this.tintCanvas.getContext('2d')!;
 
-    this.progBinomial = this.compileProgram(BINOMIAL_BLUR_FRAG);
-    this.progBox7 = this.compileProgram(BOX_BLUR7_FRAG);
-    this.progShadeField = this.compileProgram(SHADE_FIELD_FRAG);
-    this.progCastShadow = this.compileProgram(CAST_SHADOW_FRAG);
-    this.progJfaInit = this.compileProgram(JFA_INIT_FRAG);
-    this.progJfaStep = this.compileProgram(JFA_STEP_FRAG);
-    this.progPackFieldB = this.compileProgram(PACK_FIELDB_FRAG);
-    this.progRenderBase = this.compileProgram(RENDER_BASE_FRAG);
-    this.progRenderShading = this.compileProgram(RENDER_SHADING_FRAG);
-    this.progRenderTint = this.compileProgram(RENDER_SIGNAL_TINT_FRAG);
+    // True non-blocking parallel shader compile & link: kick off all 11 compiles/links in the
+    // constructor with ZERO synchronous getProgramParameter / getUniformLocation IPC stalls, so
+    // ANGLE/D3D11 compiles all HLSL shaders on background threads while MapLibre & Worker decode run!
+    const vs = gl.createShader(gl.VERTEX_SHADER)!;
+    gl.shaderSource(vs, FULLSCREEN_VERT);
+    gl.compileShader(vs);
+
+    const fragSources = [
+      BINOMIAL_BLUR_FRAG,
+      DOWNSAMPLE2_FRAG,
+      BOX_BLUR4_FRAG,
+      SHADE_FIELD_FRAG,
+      CAST_SHADOW_FRAG,
+      JFA_INIT_FRAG,
+      JFA_STEP_FRAG,
+      PACK_FIELDB_FRAG,
+      RENDER_BASE_FRAG,
+      RENDER_SHADING_FRAG,
+      RENDER_SIGNAL_TINT_FRAG,
+    ];
+    const progs: WebGLProgram[] = [];
+    for (const src of fragSources) {
+      const fs = gl.createShader(gl.FRAGMENT_SHADER)!;
+      gl.shaderSource(fs, src);
+      gl.compileShader(fs);
+      const prog = gl.createProgram()!;
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      // Shaders stay alive until the program is deleted (flagged for deferred deletion)
+      gl.deleteShader(fs);
+      progs.push(prog);
+    }
+    gl.deleteShader(vs);
+
+    [
+      this.progBinomial,
+      this.progDownsample2,
+      this.progBox4,
+      this.progShadeField,
+      this.progCastShadow,
+      this.progJfaInit,
+      this.progJfaStep,
+      this.progPackFieldB,
+      this.progRenderBase,
+      this.progRenderShading,
+      this.progRenderTint,
+    ] = progs;
+  }
+
+  /** Resolve & cache all uniform locations ONCE (zero IPC flushes between draw passes). */
+  private ensureUniforms(): void {
+    if (this.locReady) return;
+    const gl = this.gl;
+    this.locBinomial = {
+      uSrc: gl.getUniformLocation(this.progBinomial, 'uSrc'),
+      uSize: gl.getUniformLocation(this.progBinomial, 'uSize'),
+      uDir: gl.getUniformLocation(this.progBinomial, 'uDir'),
+    };
+    this.locBox4 = {
+      uSrc: gl.getUniformLocation(this.progBox4, 'uSrc'),
+      uSize: gl.getUniformLocation(this.progBox4, 'uSize'),
+      uDir: gl.getUniformLocation(this.progBox4, 'uDir'),
+    };
+    this.locDownsample2 = {
+      uSrc: gl.getUniformLocation(this.progDownsample2, 'uSrc'),
+      uSrcSize: gl.getUniformLocation(this.progDownsample2, 'uSrcSize'),
+    };
+    this.locShadeField = {
+      uRaw: gl.getUniformLocation(this.progShadeField, 'uRaw'),
+      uElev: gl.getUniformLocation(this.progShadeField, 'uElev'),
+      uBroad: gl.getUniformLocation(this.progShadeField, 'uBroad'),
+      uSize: gl.getUniformLocation(this.progShadeField, 'uSize'),
+      uBroadSize: gl.getUniformLocation(this.progShadeField, 'uBroadSize'),
+      uCellXY: gl.getUniformLocation(this.progShadeField, 'uCellXY'),
+    };
+    this.locCastShadow = {
+      uRaw: gl.getUniformLocation(this.progCastShadow, 'uRaw'),
+      uElev: gl.getUniformLocation(this.progCastShadow, 'uElev'),
+      uDrop: gl.getUniformLocation(this.progCastShadow, 'uDrop'),
+      uMaxSteps: gl.getUniformLocation(this.progCastShadow, 'uMaxSteps'),
+    };
+    this.locJfaInit = {
+      uRaw: gl.getUniformLocation(this.progJfaInit, 'uRaw'),
+      uRawSize: gl.getUniformLocation(this.progJfaInit, 'uRawSize'),
+    };
+    this.locJfaStep = {
+      uSeed: gl.getUniformLocation(this.progJfaStep, 'uSeed'),
+      uSize: gl.getUniformLocation(this.progJfaStep, 'uSize'),
+      uStep: gl.getUniformLocation(this.progJfaStep, 'uStep'),
+    };
+    this.locPackFieldB = {
+      uRaw: gl.getUniformLocation(this.progPackFieldB, 'uRaw'),
+      uElev: gl.getUniformLocation(this.progPackFieldB, 'uElev'),
+      uCastSoft: gl.getUniformLocation(this.progPackFieldB, 'uCastSoft'),
+      uSeaSeed: gl.getUniformLocation(this.progPackFieldB, 'uSeaSeed'),
+      uSize: gl.getUniformLocation(this.progPackFieldB, 'uSize'),
+      uHalfSize: gl.getUniformLocation(this.progPackFieldB, 'uHalfSize'),
+      uCellM: gl.getUniformLocation(this.progPackFieldB, 'uCellM'),
+      uCapM: gl.getUniformLocation(this.progPackFieldB, 'uCapM'),
+    };
+    this.locRenderBase = {
+      uFieldA: gl.getUniformLocation(this.progRenderBase, 'uFieldA'),
+      uFieldB: gl.getUniformLocation(this.progRenderBase, 'uFieldB'),
+      uSize: gl.getUniformLocation(this.progRenderBase, 'uSize'),
+      uCellM: gl.getUniformLocation(this.progRenderBase, 'uCellM'),
+      uLook: gl.getUniformLocation(this.progRenderBase, 'uLook'),
+      uIsLight: gl.getUniformLocation(this.progRenderBase, 'uIsLight'),
+      uDramatic: gl.getUniformLocation(this.progRenderBase, 'uDramatic'),
+    };
+    this.locRenderShading = {
+      uFieldA: gl.getUniformLocation(this.progRenderShading, 'uFieldA'),
+      uFieldB: gl.getUniformLocation(this.progRenderShading, 'uFieldB'),
+      uSize: gl.getUniformLocation(this.progRenderShading, 'uSize'),
+      uLook: gl.getUniformLocation(this.progRenderShading, 'uLook'),
+      uIsLight: gl.getUniformLocation(this.progRenderShading, 'uIsLight'),
+      uDramatic: gl.getUniformLocation(this.progRenderShading, 'uDramatic'),
+    };
     this.locTint = {
       uFieldB: gl.getUniformLocation(this.progRenderTint, 'uFieldB'),
-      uAfterRsrp: gl.getUniformLocation(this.progRenderTint, 'uAfterRsrp'),
-      uBeforeRsrp: gl.getUniformLocation(this.progRenderTint, 'uBeforeRsrp'),
+      uRsrpTex: gl.getUniformLocation(this.progRenderTint, 'uRsrpTex'),
       uFieldSize: gl.getUniformLocation(this.progRenderTint, 'uFieldSize'),
       uRsrpSize: gl.getUniformLocation(this.progRenderTint, 'uRsrpSize'),
-      uBeforeSize: gl.getUniformLocation(this.progRenderTint, 'uBeforeSize'),
       uOutSize: gl.getUniformLocation(this.progRenderTint, 'uOutSize'),
       uLook: gl.getUniformLocation(this.progRenderTint, 'uLook'),
-      uMode: gl.getUniformLocation(this.progRenderTint, 'uMode'),
-      uSplitCornersX: gl.getUniformLocation(this.progRenderTint, 'uSplitCornersX'),
-      uSplitX: gl.getUniformLocation(this.progRenderTint, 'uSplitX'),
       uStrongMin: gl.getUniformLocation(this.progRenderTint, 'uStrongMin'),
       uUsableMin: gl.getUniformLocation(this.progRenderTint, 'uUsableMin'),
       uOutdoorMin: gl.getUniformLocation(this.progRenderTint, 'uOutdoorMin'),
     };
-  }
-
-  private compileProgram(fragSrc: string): WebGLProgram {
-    const gl = this.gl;
-    const compile = (type: number, src: string) => {
-      const s = gl.createShader(type)!;
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-        const log = gl.getShaderInfoLog(s);
-        gl.deleteShader(s);
-        throw new Error(`GPU Terrain shader compile error: ${log}`);
-      }
-      return s;
-    };
-    const vs = compile(gl.VERTEX_SHADER, FULLSCREEN_VERT);
-    const fs = compile(gl.FRAGMENT_SHADER, fragSrc);
-    const prog = gl.createProgram()!;
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      const log = gl.getProgramInfoLog(prog);
-      gl.deleteProgram(prog);
-      throw new Error(`GPU Terrain shader link error: ${log}`);
-    }
-    return prog;
+    this.locReady = true;
   }
 
   private createTex(
@@ -860,9 +984,10 @@ export class GpuTerrainRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     } else {
-      if (this.glCanvas.width !== w || this.glCanvas.height !== h) {
-        this.glCanvas.width = w;
-        this.glCanvas.height = h;
+      // Only ever grow glCanvas once; never shrink/reallocate the WebGL swapchain between passes!
+      if (this.glCanvas.width < w || this.glCanvas.height < h) {
+        this.glCanvas.width = Math.max(this.glCanvas.width, w);
+        this.glCanvas.height = Math.max(this.glCanvas.height, h);
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
@@ -877,6 +1002,7 @@ export class GpuTerrainRenderer {
 
   private runSeparablePasses(
     prog: WebGLProgram,
+    locs: { uSrc: WebGLUniformLocation | null; uSize: WebGLUniformLocation | null; uDir: WebGLUniformLocation | null },
     srcTex: WebGLTexture,
     pingTex: WebGLTexture,
     pongTex: WebGLTexture,
@@ -886,11 +1012,8 @@ export class GpuTerrainRenderer {
   ): WebGLTexture {
     const gl = this.gl;
     gl.useProgram(prog);
-    const uSrc = gl.getUniformLocation(prog, 'uSrc');
-    const uSize = gl.getUniformLocation(prog, 'uSize');
-    const uDir = gl.getUniformLocation(prog, 'uDir');
-    gl.uniform1i(uSrc, 0);
-    gl.uniform2i(uSize, w, h);
+    gl.uniform1i(locs.uSrc, 0);
+    gl.uniform2i(locs.uSize, w, h);
 
     let curIn = srcTex;
     for (let p = 0; p < passes; p++) {
@@ -898,14 +1021,14 @@ export class GpuTerrainRenderer {
       this.bindFbo(pingTex, w, h);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, curIn);
-      gl.uniform2i(uDir, 1, 0);
+      gl.uniform2i(locs.uDir, 1, 0);
       this.drawQuad();
 
       // Vertical -> pongTex
       this.bindFbo(pongTex, w, h);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, pingTex);
-      gl.uniform2i(uDir, 0, 1);
+      gl.uniform2i(locs.uDir, 0, 1);
       this.drawQuad();
 
       curIn = pongTex;
@@ -914,11 +1037,12 @@ export class GpuTerrainRenderer {
   }
 
   /**
-   * Build the full GPU TerrainField from a visual DemGrid (takes ~15-25ms on RTX 3060
-   * vs ~1,800ms on CPU, with zero 220 MB JS Float32Array heap spike).
+   * Build the full GPU TerrainField from a visual DemGrid (zero synchronous IPC stalls between
+   * draw passes, half-float R16F/RG16F intermediate buffers for 2x GPU memory bandwidth).
    */
   prepareField(grid: DemGrid): void {
     if (this.fieldReady && this.lastDemRef === grid) return;
+    this.ensureUniforms();
 
     const gl = this.gl;
     const { width: w, height: h, bounds } = grid;
@@ -932,6 +1056,10 @@ export class GpuTerrainRenderer {
       this.shadeCanvas.width = w;
       this.shadeCanvas.height = h;
     }
+    if (this.glCanvas.width !== w || this.glCanvas.height !== h) {
+      this.glCanvas.width = w;
+      this.glCanvas.height = h;
+    }
 
     const midLat = ((bounds.minLat + bounds.maxLat) / 2) * (Math.PI / 180);
     const cellX = ((bounds.maxLng - bounds.minLng) / (w - 1)) * Math.cos(midLat) * 111320;
@@ -942,15 +1070,17 @@ export class GpuTerrainRenderer {
     if (this.texFieldA) gl.deleteTexture(this.texFieldA);
     if (this.texFieldB) gl.deleteTexture(this.texFieldB);
 
-    // Allocate temporary GPU textures for intermediate passes
+    // Compact half-float intermediates (R16F & RG16F exact for all coords < 2048; 2x VRAM/bandwidth savings)
+    const hw = Math.max(1, w >> 1);
+    const hh = Math.max(1, h >> 1);
     const texRaw = this.createTex(gl.R32F, gl.RED, gl.FLOAT, w, h, grid.elevations);
-    const texPing = this.createTex(gl.R32F, gl.RED, gl.FLOAT, w, h);
-    const texElev = this.createTex(gl.R32F, gl.RED, gl.FLOAT, w, h);
-    const texBroad = this.createTex(gl.R32F, gl.RED, gl.FLOAT, w, h);
-    const texCastRaw = this.createTex(gl.R32F, gl.RED, gl.FLOAT, w, h);
-    const texCastSoft = this.createTex(gl.R32F, gl.RED, gl.FLOAT, w, h);
-    const texJfaA = this.createTex(gl.RG32F, gl.RG, gl.FLOAT, w, h);
-    const texJfaB = this.createTex(gl.RG32F, gl.RG, gl.FLOAT, w, h);
+    const texPing = this.createTex(gl.R16F, gl.RED, gl.HALF_FLOAT, w, h);
+    const texElev = this.createTex(gl.R16F, gl.RED, gl.HALF_FLOAT, w, h);
+    const texHalfPing = this.createTex(gl.R16F, gl.RED, gl.HALF_FLOAT, hw, hh);
+    const texBroad = this.createTex(gl.R16F, gl.RED, gl.HALF_FLOAT, hw, hh);
+    const texCastSoft = this.createTex(gl.R16F, gl.RED, gl.HALF_FLOAT, w, h);
+    const texJfaA = this.createTex(gl.RG16F, gl.RG, gl.HALF_FLOAT, hw, hh);
+    const texJfaB = this.createTex(gl.RG16F, gl.RG, gl.HALF_FLOAT, hw, hh);
 
     this.texFieldA = this.createTex(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, w, h);
     this.texFieldB = this.createTex(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, w, h);
@@ -959,68 +1089,74 @@ export class GpuTerrainRenderer {
     gl.disable(gl.DEPTH_TEST);
 
     // 1. 3-pass separable binomial blur -> texElev
-    this.runSeparablePasses(this.progBinomial, texRaw, texPing, texElev, w, h, 3);
+    this.runSeparablePasses(this.progBinomial, this.locBinomial, texRaw, texPing, texElev, w, h, 3);
 
-    // 2. 3-pass separable radius-7 box blur -> texBroad
-    this.runSeparablePasses(this.progBox7, texElev, texPing, texBroad, w, h, 3);
+    // 2. Downsample 2x + 3-pass radius-4 box blur at half-res -> texBroad (~8x faster broad relief)
+    this.bindFbo(texBroad, hw, hh);
+    gl.useProgram(this.progDownsample2);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texElev);
+    gl.uniform1i(this.locDownsample2.uSrc, 0);
+    gl.uniform2i(this.locDownsample2.uSrcSize, w, h);
+    this.drawQuad();
+    this.runSeparablePasses(this.progBox4, this.locBox4, texBroad, texHalfPing, texBroad, hw, hh, 3);
 
     // 3. Multi-directional shade, slope, lowSun, relief -> texFieldA
     this.bindFbo(this.texFieldA, w, h);
     gl.useProgram(this.progShadeField);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texRaw);
-    gl.uniform1i(gl.getUniformLocation(this.progShadeField, 'uRaw'), 0);
+    gl.uniform1i(this.locShadeField.uRaw, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, texElev);
-    gl.uniform1i(gl.getUniformLocation(this.progShadeField, 'uElev'), 1);
+    gl.uniform1i(this.locShadeField.uElev, 1);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, texBroad);
-    gl.uniform1i(gl.getUniformLocation(this.progShadeField, 'uBroad'), 2);
-    gl.uniform2i(gl.getUniformLocation(this.progShadeField, 'uSize'), w, h);
-    gl.uniform2f(gl.getUniformLocation(this.progShadeField, 'uCellXY'), cellX, cellY);
+    gl.uniform1i(this.locShadeField.uBroad, 2);
+    gl.uniform2i(this.locShadeField.uSize, w, h);
+    gl.uniform2i(this.locShadeField.uBroadSize, hw, hh);
+    gl.uniform2f(this.locShadeField.uCellXY, cellX, cellY);
     this.drawQuad();
 
-    // 4. Exact NW cast shadows -> texCastRaw, then 3-pass binomial blur -> texCastSoft
+    // 4. Exact NW cast shadows -> texCastSoft (reusing texPing as ping-pong), then 3-pass binomial blur
     const drop = Math.tan((24 * Math.PI) / 180) * Math.hypot(cellX, cellY);
     const maxSteps = Math.min(64, Math.max(12, Math.ceil((grid.maxElevationM || 500) / Math.max(drop, 1)) + 2));
-    this.bindFbo(texCastRaw, w, h);
+    this.bindFbo(texCastSoft, w, h);
     gl.useProgram(this.progCastShadow);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texRaw);
-    gl.uniform1i(gl.getUniformLocation(this.progCastShadow, 'uRaw'), 0);
+    gl.uniform1i(this.locCastShadow.uRaw, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, texElev);
-    gl.uniform1i(gl.getUniformLocation(this.progCastShadow, 'uElev'), 1);
-    gl.uniform1f(gl.getUniformLocation(this.progCastShadow, 'uDrop'), drop);
-    gl.uniform1i(gl.getUniformLocation(this.progCastShadow, 'uMaxSteps'), maxSteps);
+    gl.uniform1i(this.locCastShadow.uElev, 1);
+    gl.uniform1f(this.locCastShadow.uDrop, drop);
+    gl.uniform1i(this.locCastShadow.uMaxSteps, maxSteps);
     this.drawQuad();
 
-    this.runSeparablePasses(this.progBinomial, texCastRaw, texPing, texCastSoft, w, h, 3);
+    this.runSeparablePasses(this.progBinomial, this.locBinomial, texCastSoft, texPing, texCastSoft, w, h, 3);
 
-    // 5. Jump Flooding Algorithm (JFA) for exact Euclidean sea distance up to 2200 m
-    this.bindFbo(texJfaA, w, h);
+    // 5. Half-res Jump Flooding Algorithm (JFA) for smooth Euclidean sea distance up to 2200 m (~5x faster)
+    this.bindFbo(texJfaA, hw, hh);
     gl.useProgram(this.progJfaInit);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texRaw);
-    gl.uniform1i(gl.getUniformLocation(this.progJfaInit, 'uRaw'), 0);
+    gl.uniform1i(this.locJfaInit.uRaw, 0);
+    gl.uniform2i(this.locJfaInit.uRawSize, w, h);
     this.drawQuad();
 
-    const capPx = Math.ceil(2200 / cellM);
+    const capPx = Math.ceil(2200 / (cellM * 2));
     let step = 1;
     while (step * 2 <= capPx) step *= 2;
     let jfaSrc = texJfaA;
     let jfaDst = texJfaB;
     gl.useProgram(this.progJfaStep);
-    const uSeed = gl.getUniformLocation(this.progJfaStep, 'uSeed');
-    const uJfaSize = gl.getUniformLocation(this.progJfaStep, 'uSize');
-    const uJfaStep = gl.getUniformLocation(this.progJfaStep, 'uStep');
-    gl.uniform1i(uSeed, 0);
-    gl.uniform2i(uJfaSize, w, h);
+    gl.uniform1i(this.locJfaStep.uSeed, 0);
+    gl.uniform2i(this.locJfaStep.uSize, hw, hh);
     while (step >= 1) {
-      this.bindFbo(jfaDst, w, h);
+      this.bindFbo(jfaDst, hw, hh);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, jfaSrc);
-      gl.uniform1i(uJfaStep, step);
+      gl.uniform1i(this.locJfaStep.uStep, step);
       this.drawQuad();
       const tmp = jfaSrc;
       jfaSrc = jfaDst;
@@ -1033,19 +1169,20 @@ export class GpuTerrainRenderer {
     gl.useProgram(this.progPackFieldB);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texRaw);
-    gl.uniform1i(gl.getUniformLocation(this.progPackFieldB, 'uRaw'), 0);
+    gl.uniform1i(this.locPackFieldB.uRaw, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, texElev);
-    gl.uniform1i(gl.getUniformLocation(this.progPackFieldB, 'uElev'), 1);
+    gl.uniform1i(this.locPackFieldB.uElev, 1);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, texCastSoft);
-    gl.uniform1i(gl.getUniformLocation(this.progPackFieldB, 'uCastSoft'), 2);
+    gl.uniform1i(this.locPackFieldB.uCastSoft, 2);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, jfaSrc);
-    gl.uniform1i(gl.getUniformLocation(this.progPackFieldB, 'uSeaSeed'), 3);
-    gl.uniform2i(gl.getUniformLocation(this.progPackFieldB, 'uSize'), w, h);
-    gl.uniform1f(gl.getUniformLocation(this.progPackFieldB, 'uCellM'), cellM);
-    gl.uniform1f(gl.getUniformLocation(this.progPackFieldB, 'uCapM'), 2200.0);
+    gl.uniform1i(this.locPackFieldB.uSeaSeed, 3);
+    gl.uniform2i(this.locPackFieldB.uSize, w, h);
+    gl.uniform2i(this.locPackFieldB.uHalfSize, hw, hh);
+    gl.uniform1f(this.locPackFieldB.uCellM, cellM);
+    gl.uniform1f(this.locPackFieldB.uCapM, 2200.0);
     this.drawQuad();
 
     // Free all temporary intermediate GPU textures immediately
@@ -1053,8 +1190,8 @@ export class GpuTerrainRenderer {
     gl.deleteTexture(texRaw);
     gl.deleteTexture(texPing);
     gl.deleteTexture(texElev);
+    gl.deleteTexture(texHalfPing);
     gl.deleteTexture(texBroad);
-    gl.deleteTexture(texCastRaw);
     gl.deleteTexture(texCastSoft);
     gl.deleteTexture(texJfaA);
     gl.deleteTexture(texJfaB);
@@ -1069,6 +1206,7 @@ export class GpuTerrainRenderer {
   /** Render ground + sea base colors onto `this.baseCanvas` (~2 ms on GPU). */
   renderBase(look: TerrainLook, theme: Theme, dramatic: boolean): boolean {
     if (!this.fieldReady || look === 'satellite') return false;
+    this.ensureUniforms();
     const gl = this.gl;
     const w = this.width;
     const h = this.height;
@@ -1079,15 +1217,15 @@ export class GpuTerrainRenderer {
     gl.useProgram(this.progRenderBase);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texFieldA);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderBase, 'uFieldA'), 0);
+    gl.uniform1i(this.locRenderBase.uFieldA, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.texFieldB);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderBase, 'uFieldB'), 1);
-    gl.uniform2i(gl.getUniformLocation(this.progRenderBase, 'uSize'), w, h);
-    gl.uniform1f(gl.getUniformLocation(this.progRenderBase, 'uCellM'), this.cellM);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderBase, 'uLook'), look === 'night' ? 1 : 0);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderBase, 'uIsLight'), theme === 'light' ? 1 : 0);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderBase, 'uDramatic'), dramatic ? 1 : 0);
+    gl.uniform1i(this.locRenderBase.uFieldB, 1);
+    gl.uniform2i(this.locRenderBase.uSize, w, h);
+    gl.uniform1f(this.locRenderBase.uCellM, this.cellM);
+    gl.uniform1i(this.locRenderBase.uLook, look === 'night' ? 1 : 0);
+    gl.uniform1i(this.locRenderBase.uIsLight, theme === 'light' ? 1 : 0);
+    gl.uniform1i(this.locRenderBase.uDramatic, dramatic ? 1 : 0);
     this.drawQuad();
 
     this.baseCtx.clearRect(0, 0, w, h);
@@ -1098,6 +1236,7 @@ export class GpuTerrainRenderer {
   /** Render sun & valley shading onto `this.shadeCanvas` (~2 ms on GPU). */
   renderShading(look: TerrainLook, theme: Theme, dramatic: boolean): boolean {
     if (!this.fieldReady) return false;
+    this.ensureUniforms();
     const gl = this.gl;
     const w = this.width;
     const h = this.height;
@@ -1108,15 +1247,15 @@ export class GpuTerrainRenderer {
     gl.useProgram(this.progRenderShading);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texFieldA);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderShading, 'uFieldA'), 0);
+    gl.uniform1i(this.locRenderShading.uFieldA, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.texFieldB);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderShading, 'uFieldB'), 1);
-    gl.uniform2i(gl.getUniformLocation(this.progRenderShading, 'uSize'), w, h);
+    gl.uniform1i(this.locRenderShading.uFieldB, 1);
+    gl.uniform2i(this.locRenderShading.uSize, w, h);
     const lookInt = look === 'satellite' ? 2 : look === 'night' ? 1 : 0;
-    gl.uniform1i(gl.getUniformLocation(this.progRenderShading, 'uLook'), lookInt);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderShading, 'uIsLight'), theme === 'light' ? 1 : 0);
-    gl.uniform1i(gl.getUniformLocation(this.progRenderShading, 'uDramatic'), dramatic ? 1 : 0);
+    gl.uniform1i(this.locRenderShading.uLook, lookInt);
+    gl.uniform1i(this.locRenderShading.uIsLight, theme === 'light' ? 1 : 0);
+    gl.uniform1i(this.locRenderShading.uDramatic, dramatic ? 1 : 0);
     this.drawQuad();
 
     this.shadeCtx.clearRect(0, 0, w, h);
@@ -1167,9 +1306,9 @@ export class GpuTerrainRenderer {
   }
 
   /**
-   * Render signal coverage tint (with bilinear upsampling, exact 2600x2150 coastline clipping,
-   * 1px tier edge outlines, sea feathering, and optional split-screen divider) onto `this.tintCanvas`
-   * in ~1 ms on GPU.
+   * Render signal coverage tint (with monotonic-clamped bicubic upsampling, exact 2600x2150
+   * coastline clipping, analytic anti-aliased tier contours, and sea feathering) onto
+   * `this.tintCanvas` in ~1 ms on GPU.
    */
   renderSignalTint(params: {
     afterGrid: Float32Array | null;
@@ -1178,8 +1317,7 @@ export class GpuTerrainRenderer {
     beforeGrid: Float32Array | null;
     beforeW: number;
     beforeH: number;
-    mode: 'after' | 'before' | 'split';
-    split?: SplitScreenGeometry;
+    mode: 'after' | 'before';
     look: TerrainLook;
     maxWidth?: number;
     outdoorCutoffDbm?: number;
@@ -1193,19 +1331,24 @@ export class GpuTerrainRenderer {
       beforeW,
       beforeH,
       mode,
-      split,
       look,
       maxWidth = 2600,
       outdoorCutoffDbm = RSRP_TIERS.outdoorMin,
     } = params;
 
-    const primaryGrid = mode === 'before' ? beforeGrid : afterGrid;
-    const primaryW = mode === 'before' ? beforeW : afterW;
-    if (!primaryGrid) return false;
+    const isBefore = mode === 'before';
+    const grid = isBefore ? beforeGrid : afterGrid;
+    const gw = isBefore ? beforeW : afterW;
+    const gh = isBefore ? beforeH : afterH;
+    if (!grid) return false;
 
     const aspect = this.height / this.width;
-    const tw = Math.max(256, Math.min(maxWidth, Math.round(primaryW * 2.5)));
-    const th = Math.round(tw * aspect);
+    // Match visual DEM dimensions directly when maxWidth >= this.width so glCanvas never resizes
+    const tw =
+      maxWidth >= this.width && gw >= 640
+        ? this.width
+        : Math.max(256, Math.min(maxWidth, Math.round(gw * 2.5)));
+    const th = tw === this.width ? this.height : Math.round(tw * aspect);
 
     if (this.tintCanvas.width !== tw || this.tintCanvas.height !== th) {
       this.tintCanvas.width = tw;
@@ -1213,16 +1356,14 @@ export class GpuTerrainRenderer {
     }
 
     const gl = this.gl;
-    const texAfter = afterGrid
-      ? this.ensureRsrpTex('after', afterGrid, afterW, afterH)
-      : this.ensureRsrpTex('before', beforeGrid!, beforeW, beforeH);
-    const texBefore = beforeGrid
-      ? this.ensureRsrpTex('before', beforeGrid, beforeW, beforeH)
-      : texAfter;
+    const rsrpTex = this.ensureRsrpTex(isBefore ? 'before' : 'after', grid, gw, gh);
 
     this.bindFbo(null, tw, th);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 0, tw, th);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.disable(gl.SCISSOR_TEST);
     gl.useProgram(this.progRenderTint);
 
     const loc = this.locTint;
@@ -1231,45 +1372,23 @@ export class GpuTerrainRenderer {
     gl.uniform1i(loc.uFieldB, 0);
 
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, texAfter);
-    gl.uniform1i(loc.uAfterRsrp, 1);
-
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, texBefore);
-    gl.uniform1i(loc.uBeforeRsrp, 2);
+    gl.bindTexture(gl.TEXTURE_2D, rsrpTex);
+    gl.uniform1i(loc.uRsrpTex, 1);
 
     gl.uniform2i(loc.uFieldSize, this.width, this.height);
-    gl.uniform2i(
-      loc.uRsrpSize,
-      afterGrid ? afterW : beforeW,
-      afterGrid ? afterH : beforeH
-    );
-    gl.uniform2i(
-      loc.uBeforeSize,
-      beforeGrid ? beforeW : afterW,
-      beforeGrid ? beforeH : afterH
-    );
+    gl.uniform2i(loc.uRsrpSize, gw, gh);
     gl.uniform2i(loc.uOutSize, tw, th);
 
     const lookInt = look === 'satellite' ? 2 : look === 'night' ? 1 : 0;
-    const modeInt = mode === 'split' && split && beforeGrid && afterGrid ? 2 : mode === 'before' ? 1 : 0;
     gl.uniform1i(loc.uLook, lookInt);
-    gl.uniform1i(loc.uMode, modeInt);
-    gl.uniform4f(
-      loc.uSplitCornersX,
-      split?.pTL ?? 0,
-      split?.pTR ?? 1,
-      split?.pBL ?? 0,
-      split?.pBR ?? 1
-    );
-    gl.uniform1f(loc.uSplitX, split?.splitX ?? 0);
     gl.uniform1f(loc.uStrongMin, RSRP_TIERS.strongMin);
     gl.uniform1f(loc.uUsableMin, RSRP_TIERS.usableMin);
     gl.uniform1f(loc.uOutdoorMin, outdoorCutoffDbm);
     this.drawQuad();
 
     this.tintCtx.clearRect(0, 0, tw, th);
-    this.tintCtx.drawImage(this.glCanvas, 0, 0, tw, th);
+    const srcY = this.glCanvas.height - th;
+    this.tintCtx.drawImage(this.glCanvas, 0, srcY, tw, th, 0, 0, tw, th);
     return true;
   }
 
@@ -1282,7 +1401,8 @@ export class GpuTerrainRenderer {
     gl.deleteFramebuffer(this.fbo);
     if (this.vao) gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.progBinomial);
-    gl.deleteProgram(this.progBox7);
+    gl.deleteProgram(this.progDownsample2);
+    gl.deleteProgram(this.progBox4);
     gl.deleteProgram(this.progShadeField);
     gl.deleteProgram(this.progCastShadow);
     gl.deleteProgram(this.progJfaInit);

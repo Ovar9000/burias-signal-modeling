@@ -1,20 +1,44 @@
-import * as THREE from 'three';
+import {
+  BoxGeometry,
+  BufferGeometry,
+  Color,
+  CylinderGeometry,
+  DoubleSide,
+  Euler,
+  Float32BufferAttribute,
+  Group,
+  Line,
+  LineBasicMaterial,
+  Material,
+  Matrix3,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  MeshPhongMaterial,
+  Object3D,
+  PlaneGeometry,
+  Quaternion,
+  RingGeometry,
+  SphereGeometry,
+  TorusGeometry,
+  Vector3,
+} from 'three';
 import type { ProposedTower, SectorAntenna } from '../types/rf';
 
 export interface AnimatedPulseRing {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  mesh: Mesh;
+  mat: MeshBasicMaterial;
   phase: number;
   baseRadius: number;
 }
 
 export interface AnimatedSpinRing {
-  obj: THREE.Object3D;
+  obj: Object3D;
   speed: number;
 }
 
 export interface AnimatedBeaconGlow {
-  mat: THREE.MeshBasicMaterial;
+  mat: MeshBasicMaterial;
   baseOpacity: number;
   phase: number;
 }
@@ -25,7 +49,7 @@ export interface TowerAnimHooks {
   beaconGlows: AnimatedBeaconGlow[];
 }
 
-const UP_Y = new THREE.Vector3(0, 1, 0);
+const UP_Y = new Vector3(0, 1, 0);
 
 /**
  * Lightweight per-material static BufferGeometry batcher.
@@ -33,9 +57,9 @@ const UP_Y = new THREE.Vector3(0, 1, 0);
  * ~6-10 merged WebGL draw calls per tower so high-detail eye-level closeups stay at 60 fps.
  */
 class GeometryBatcher {
-  private buckets = new Map<THREE.Material, { positions: number[]; normals: number[] }>();
+  private buckets = new Map<Material, { positions: number[]; normals: number[] }>();
 
-  add(geo: THREE.BufferGeometry, mat: THREE.Material, matrix?: THREE.Matrix4): void {
+  add(geo: BufferGeometry, mat: Material, matrix?: Matrix4): void {
     const g = geo.index ? geo.toNonIndexed() : geo;
     if (!g.getAttribute('normal')) {
       g.computeVertexNormals();
@@ -48,9 +72,9 @@ class GeometryBatcher {
       this.buckets.set(mat, bucket);
     }
 
-    const v = new THREE.Vector3();
-    const n = new THREE.Vector3();
-    const normalMat = matrix ? new THREE.Matrix3().getNormalMatrix(matrix) : null;
+    const v = new Vector3();
+    const n = new Vector3();
+    const normalMat = matrix ? new Matrix3().getNormalMatrix(matrix) : null;
 
     for (let i = 0; i < posAttr.count; i++) {
       v.fromBufferAttribute(posAttr, i);
@@ -68,20 +92,20 @@ class GeometryBatcher {
   }
 
   addStrut(
-    a: THREE.Vector3,
-    b: THREE.Vector3,
+    a: Vector3,
+    b: Vector3,
     rBottom: number,
     rTop: number,
-    mat: THREE.Material,
+    mat: Material,
     radialSegments = 5
   ): void {
-    const dir = new THREE.Vector3().subVectors(b, a);
+    const dir = new Vector3().subVectors(b, a);
     const len = dir.length();
     if (len < 1e-4) return;
-    const geo = new THREE.CylinderGeometry(rTop, rBottom, len, radialSegments, 1, false);
-    const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
-    const quat = new THREE.Quaternion().setFromUnitVectors(UP_Y, dir.normalize());
-    const m = new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(1, 1, 1));
+    const geo = new CylinderGeometry(rTop, rBottom, len, radialSegments, 1, false);
+    const mid = new Vector3().addVectors(a, b).multiplyScalar(0.5);
+    const quat = new Quaternion().setFromUnitVectors(UP_Y, dir.normalize());
+    const m = new Matrix4().compose(mid, quat, new Vector3(1, 1, 1));
     this.add(geo, mat, m);
   }
 
@@ -93,13 +117,13 @@ class GeometryBatcher {
     rBottom: number,
     height: number,
     radialSegments: number,
-    mat: THREE.Material,
+    mat: Material,
     rotZ = 0
   ): void {
-    const geo = new THREE.CylinderGeometry(rTop, rBottom, height, radialSegments);
+    const geo = new CylinderGeometry(rTop, rBottom, height, radialSegments);
     geo.rotateX(Math.PI / 2);
     if (rotZ !== 0) geo.rotateZ(rotZ);
-    const m = new THREE.Matrix4().makeTranslation(x, y, z);
+    const m = new Matrix4().makeTranslation(x, y, z);
     this.add(geo, mat, m);
   }
 
@@ -107,13 +131,13 @@ class GeometryBatcher {
     w: number,
     d: number,
     h: number,
-    pos: THREE.Vector3,
-    mat: THREE.Material,
-    rot?: THREE.Euler
+    pos: Vector3,
+    mat: Material,
+    rot?: Euler
   ): void {
-    const geo = new THREE.BoxGeometry(w, d, h);
-    const quat = rot ? new THREE.Quaternion().setFromEuler(rot) : new THREE.Quaternion();
-    const m = new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(1, 1, 1));
+    const geo = new BoxGeometry(w, d, h);
+    const quat = rot ? new Quaternion().setFromEuler(rot) : new Quaternion();
+    const m = new Matrix4().compose(pos, quat, new Vector3(1, 1, 1));
     this.add(geo, mat, m);
   }
 
@@ -123,22 +147,22 @@ class GeometryBatcher {
     tube: number,
     radialSegs: number,
     tubularSegs: number,
-    mat: THREE.Material,
+    mat: Material,
     rotZ = 0
   ): void {
-    const geo = new THREE.TorusGeometry(radius, tube, radialSegs, tubularSegs);
+    const geo = new TorusGeometry(radius, tube, radialSegs, tubularSegs);
     if (rotZ !== 0) geo.rotateZ(rotZ);
-    const m = new THREE.Matrix4().makeTranslation(0, 0, z);
+    const m = new Matrix4().makeTranslation(0, 0, z);
     this.add(geo, mat, m);
   }
 
-  flushInto(group: THREE.Group): void {
+  flushInto(group: Group): void {
     for (const [mat, data] of this.buckets.entries()) {
       if (data.positions.length === 0) continue;
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
-      const mesh = new THREE.Mesh(geo, mat);
+      const geo = new BufferGeometry();
+      geo.setAttribute('position', new Float32BufferAttribute(data.positions, 3));
+      geo.setAttribute('normal', new Float32BufferAttribute(data.normals, 3));
+      const mesh = new Mesh(geo, mat);
       group.add(mesh);
     }
     this.buckets.clear();
@@ -152,33 +176,33 @@ class GeometryBatcher {
  */
 function addShroudedMicrowaveDrum(
   batch: GeometryBatcher,
-  mountOrigin: THREE.Vector3,
+  mountOrigin: Vector3,
   azimuthRad: number,
   drumRadius: number,
   standoffDist: number,
-  radomeMat: THREE.Material,
-  shroudMat: THREE.Material,
-  gasketMat: THREE.Material,
-  steelMat: THREE.Material
+  radomeMat: Material,
+  shroudMat: Material,
+  gasketMat: Material,
+  steelMat: Material
 ): void {
-  const dir = new THREE.Vector3(Math.sin(azimuthRad), Math.cos(azimuthRad), 0);
-  const side = new THREE.Vector3(Math.cos(azimuthRad), -Math.sin(azimuthRad), 0);
+  const dir = new Vector3(Math.sin(azimuthRad), Math.cos(azimuthRad), 0);
+  const side = new Vector3(Math.cos(azimuthRad), -Math.sin(azimuthRad), 0);
   const center = mountOrigin.clone().addScaledVector(dir, standoffDist);
 
   // Steel mounting pipe + upper/lower diagonal stabilizing arms back to tower trunk
   const rearAnchor = center.clone().addScaledVector(dir, -drumRadius * 0.55);
   batch.addStrut(mountOrigin, rearAnchor, 0.85, 0.85, steelMat, 5);
   batch.addStrut(
-    mountOrigin.clone().add(new THREE.Vector3(0, 0, drumRadius * 0.9)),
-    rearAnchor.clone().add(new THREE.Vector3(0, 0, drumRadius * 0.3)),
+    mountOrigin.clone().add(new Vector3(0, 0, drumRadius * 0.9)),
+    rearAnchor.clone().add(new Vector3(0, 0, drumRadius * 0.3)),
     0.55,
     0.55,
     steelMat,
     4
   );
   batch.addStrut(
-    mountOrigin.clone().add(new THREE.Vector3(0, 0, -drumRadius * 0.9)),
-    rearAnchor.clone().add(new THREE.Vector3(0, 0, -drumRadius * 0.3)),
+    mountOrigin.clone().add(new Vector3(0, 0, -drumRadius * 0.9)),
+    rearAnchor.clone().add(new Vector3(0, 0, -drumRadius * 0.3)),
     0.55,
     0.55,
     steelMat,
@@ -187,8 +211,8 @@ function addShroudedMicrowaveDrum(
 
   // Vertical mounting pipe behind the drum
   batch.addStrut(
-    rearAnchor.clone().add(new THREE.Vector3(0, 0, -drumRadius * 0.85)),
-    rearAnchor.clone().add(new THREE.Vector3(0, 0, drumRadius * 0.85)),
+    rearAnchor.clone().add(new Vector3(0, 0, -drumRadius * 0.85)),
+    rearAnchor.clone().add(new Vector3(0, 0, drumRadius * 0.85)),
     0.7,
     0.7,
     steelMat,
@@ -196,30 +220,30 @@ function addShroudedMicrowaveDrum(
   );
 
   // Align cylinder +Y axis along outward beam direction `dir`
-  const aimQuat = new THREE.Quaternion().setFromUnitVectors(UP_Y, dir);
+  const aimQuat = new Quaternion().setFromUnitVectors(UP_Y, dir);
   const depth = drumRadius * 0.72;
 
   // Cylindrical high-performance shroud body
-  const shroudGeo = new THREE.CylinderGeometry(drumRadius, drumRadius * 0.98, depth, 20);
-  const shroudMat4 = new THREE.Matrix4().compose(center, aimQuat, new THREE.Vector3(1, 1, 1));
+  const shroudGeo = new CylinderGeometry(drumRadius, drumRadius * 0.98, depth, 20);
+  const shroudMat4 = new Matrix4().compose(center, aimQuat, new Vector3(1, 1, 1));
   batch.add(shroudGeo, shroudMat, shroudMat4);
 
   // Tapered rear reflector cone housing
   const rearPos = center.clone().addScaledVector(dir, -depth * 0.68);
-  const rearGeo = new THREE.CylinderGeometry(drumRadius * 0.94, drumRadius * 0.38, depth * 0.52, 16);
-  const rearMat4 = new THREE.Matrix4().compose(rearPos, aimQuat, new THREE.Vector3(1, 1, 1));
+  const rearGeo = new CylinderGeometry(drumRadius * 0.94, drumRadius * 0.38, depth * 0.52, 16);
+  const rearMat4 = new Matrix4().compose(rearPos, aimQuat, new Vector3(1, 1, 1));
   batch.add(rearGeo, shroudMat, rearMat4);
 
   // Weather gasket rim ring around the front edge of the shroud
   const rimPos = center.clone().addScaledVector(dir, depth * 0.49);
-  const rimGeo = new THREE.CylinderGeometry(drumRadius * 1.03, drumRadius * 1.03, depth * 0.08, 20);
-  const rimMat4 = new THREE.Matrix4().compose(rimPos, aimQuat, new THREE.Vector3(1, 1, 1));
+  const rimGeo = new CylinderGeometry(drumRadius * 1.03, drumRadius * 1.03, depth * 0.08, 20);
+  const rimMat4 = new Matrix4().compose(rimPos, aimQuat, new Vector3(1, 1, 1));
   batch.add(rimGeo, gasketMat, rimMat4);
 
   // Slightly convex matte-white radome front cover
   const coverPos = center.clone().addScaledVector(dir, depth * 0.54);
-  const coverGeo = new THREE.CylinderGeometry(drumRadius * 0.88, drumRadius * 0.98, depth * 0.14, 20);
-  const coverMat4 = new THREE.Matrix4().compose(coverPos, aimQuat, new THREE.Vector3(1, 1, 1));
+  const coverGeo = new CylinderGeometry(drumRadius * 0.88, drumRadius * 0.98, depth * 0.14, 20);
+  const coverMat4 = new Matrix4().compose(coverPos, aimQuat, new Vector3(1, 1, 1));
   batch.add(coverGeo, radomeMat, coverMat4);
 
   // Side sway brace stabilizer strut
@@ -239,9 +263,9 @@ function addMaintenancePlatform(
   platformRadius: number,
   railHeight: number,
   sides: number,
-  deckMat: THREE.Material,
-  railMat: THREE.Material,
-  braceMat: THREE.Material
+  deckMat: Material,
+  railMat: Material,
+  braceMat: Material
 ): void {
   // Steel platform floor ring / solid octagonal deck
   batch.addCylinderZ(0, 0, platformZ, platformRadius, platformRadius * 0.97, 1.8, sides, deckMat, Math.PI / sides);
@@ -253,12 +277,12 @@ function addMaintenancePlatform(
   const braceDropZ = Math.max(8, (platformRadius - trunkRadiusAtPlatform) * 1.15);
   for (let i = 0; i < sides; i++) {
     const ang = (i * Math.PI * 2) / sides + Math.PI / sides;
-    const inner = new THREE.Vector3(
+    const inner = new Vector3(
       Math.cos(ang) * trunkRadiusAtPlatform * 0.95,
       Math.sin(ang) * trunkRadiusAtPlatform * 0.95,
       platformZ - braceDropZ
     );
-    const outer = new THREE.Vector3(
+    const outer = new Vector3(
       Math.cos(ang) * platformRadius * 0.92,
       Math.sin(ang) * platformRadius * 0.92,
       platformZ - 0.6
@@ -266,12 +290,12 @@ function addMaintenancePlatform(
     batch.addStrut(inner, outer, 0.65, 0.6, braceMat, 4);
 
     // Vertical handrail stanchion post
-    const postBot = new THREE.Vector3(
+    const postBot = new Vector3(
       Math.cos(ang) * platformRadius * 0.96,
       Math.sin(ang) * platformRadius * 0.96,
       platformZ + 0.6
     );
-    const postTop = postBot.clone().add(new THREE.Vector3(0, 0, railHeight));
+    const postTop = postBot.clone().add(new Vector3(0, 0, railHeight));
     batch.addStrut(postBot, postTop, 0.42, 0.42, railMat, 4);
   }
 
@@ -294,23 +318,23 @@ function addSectorPanelCluster(
   panelWidth: number,
   panelDepth: number,
   paired: boolean,
-  radomeMat: THREE.Material,
-  housingMat: THREE.Material,
-  steelMat: THREE.Material,
-  rruMat: THREE.Material,
-  accentMat?: THREE.Material
+  radomeMat: Material,
+  housingMat: Material,
+  steelMat: Material,
+  rruMat: Material,
+  accentMat?: Material
 ): void {
   const azRad = (azDeg * Math.PI) / 180;
-  const fwd = new THREE.Vector3(Math.sin(azRad), Math.cos(azRad), 0);
-  const right = new THREE.Vector3(Math.cos(azRad), -Math.sin(azRad), 0);
+  const fwd = new Vector3(Math.sin(azRad), Math.cos(azRad), 0);
+  const right = new Vector3(Math.cos(azRad), -Math.sin(azRad), 0);
   const faceCenter = fwd.clone().multiplyScalar(mountRadius).setZ(ringZ);
 
   // Horizontal standoff face-boom + diagonal stabilizer from inner ring
   const innerAttach = fwd.clone().multiplyScalar(mountRadius * 0.45).setZ(ringZ);
   batch.addStrut(innerAttach, faceCenter.clone().addScaledVector(fwd, -1.6), 0.75, 0.7, steelMat, 5);
   batch.addStrut(
-    innerAttach.clone().add(new THREE.Vector3(0, 0, -panelHeight * 0.28)),
-    faceCenter.clone().addScaledVector(fwd, -1.6).add(new THREE.Vector3(0, 0, -panelHeight * 0.28)),
+    innerAttach.clone().add(new Vector3(0, 0, -panelHeight * 0.28)),
+    faceCenter.clone().addScaledVector(fwd, -1.6).add(new Vector3(0, 0, -panelHeight * 0.28)),
     0.55,
     0.55,
     steelMat,
@@ -326,17 +350,17 @@ function addSectorPanelCluster(
         .clone()
         .addScaledVector(fwd, -1.6)
         .addScaledVector(right, -panelWidth * 1.15)
-        .add(new THREE.Vector3(0, 0, bz));
+        .add(new Vector3(0, 0, bz));
       const pR = faceCenter
         .clone()
         .addScaledVector(fwd, -1.6)
         .addScaledVector(right, panelWidth * 1.15)
-        .add(new THREE.Vector3(0, 0, bz));
+        .add(new Vector3(0, 0, bz));
       batch.addStrut(pL, pR, 0.55, 0.55, steelMat, 4);
     }
   }
 
-  const euler = new THREE.Euler(-(tiltDeg * Math.PI) / 180, 0, -azRad, 'ZYX');
+  const euler = new Euler(-(tiltDeg * Math.PI) / 180, 0, -azRad, 'ZYX');
 
   for (let i = 0; i < offsets.length; i++) {
     const off = offsets[i];
@@ -345,13 +369,13 @@ function addSectorPanelCluster(
     const pCenter = faceCenter
       .clone()
       .addScaledVector(right, off)
-      .add(new THREE.Vector3(0, 0, (h - panelHeight) * 0.15));
+      .add(new Vector3(0, 0, (h - panelHeight) * 0.15));
 
     // Vertical galvanized mounting pipe directly behind the panel
     const pipeBase = pCenter.clone().addScaledVector(fwd, -panelDepth * 0.85);
     batch.addStrut(
-      pipeBase.clone().add(new THREE.Vector3(0, 0, -h * 0.54)),
-      pipeBase.clone().add(new THREE.Vector3(0, 0, h * 0.54)),
+      pipeBase.clone().add(new Vector3(0, 0, -h * 0.54)),
+      pipeBase.clone().add(new Vector3(0, 0, h * 0.54)),
       0.52,
       0.52,
       steelMat,
@@ -383,7 +407,7 @@ function addSectorPanelCluster(
       panelWidth * 1.04,
       panelDepth * 1.05,
       h * 0.055,
-      pCenter.clone().add(new THREE.Vector3(0, 0, h * 0.5)),
+      pCenter.clone().add(new Vector3(0, 0, h * 0.5)),
       housingMat,
       euler
     );
@@ -391,7 +415,7 @@ function addSectorPanelCluster(
       panelWidth * 1.04,
       panelDepth * 1.05,
       h * 0.055,
-      pCenter.clone().add(new THREE.Vector3(0, 0, -h * 0.5)),
+      pCenter.clone().add(new Vector3(0, 0, -h * 0.5)),
       housingMat,
       euler
     );
@@ -413,7 +437,7 @@ function addSectorPanelCluster(
       const rruPos = pCenter
         .clone()
         .addScaledVector(fwd, -panelDepth * 1.7)
-        .add(new THREE.Vector3(0, 0, -h * 0.12));
+        .add(new Vector3(0, 0, -h * 0.12));
       batch.addBox(panelWidth * 0.75, panelDepth * 0.8, h * 0.28, rruPos, rruMat, euler);
     }
   }
@@ -431,53 +455,53 @@ function addSectorPanelCluster(
  *  - Lightning arrestor finial + twin pulsing red aviation obstruction beacons
  */
 export function buildExistingPhotoLatticeTower(
-  basePos: THREE.Vector3,
+  basePos: Vector3,
   mastH: number,
   accentHex: string,
   index: number,
   anim: TowerAnimHooks
-): THREE.Group {
-  const group = new THREE.Group();
+): Group {
+  const group = new Group();
   group.position.copy(basePos);
   const batch = new GeometryBatcher();
 
-  const accent = new THREE.Color(accentHex);
+  const accent = new Color(accentHex);
 
-  // Materials calibrated to match real sun-lit Philippine coastal aviation steel
-  const concreteMat = new THREE.MeshStandardMaterial({
+  // Materials calibrated to match real sun-lit Philippine coastal aviation steel (fast-compiling Phong)
+  const concreteMat = new MeshPhongMaterial({
     color: 0x6b7280,
-    metalness: 0.12,
-    roughness: 0.86,
+    specular: 0x1e242b,
+    shininess: 10,
   });
-  const shelterMat = new THREE.MeshStandardMaterial({
+  const shelterMat = new MeshPhongMaterial({
     color: 0xd8dee6,
-    metalness: 0.25,
-    roughness: 0.58,
+    specular: 0x526070,
+    shininess: 28,
   });
-  const aviationRedMat = new THREE.MeshStandardMaterial({
+  const aviationRedMat = new MeshPhongMaterial({
     color: 0xd1442f,
-    metalness: 0.34,
-    roughness: 0.46,
+    specular: 0x7a4a42,
+    shininess: 46,
   });
-  const aviationWhiteMat = new THREE.MeshStandardMaterial({
+  const aviationWhiteMat = new MeshPhongMaterial({
     color: 0xeef2f6,
-    metalness: 0.28,
-    roughness: 0.44,
+    specular: 0x7b8896,
+    shininess: 48,
   });
-  const galvanizedMat = new THREE.MeshStandardMaterial({
+  const galvanizedMat = new MeshPhongMaterial({
     color: 0xc2ceda,
-    metalness: 0.4,
-    roughness: 0.38,
+    specular: 0x9ab0c4,
+    shininess: 68,
   });
-  const radomeWhiteMat = new THREE.MeshStandardMaterial({
+  const radomeWhiteMat = new MeshPhongMaterial({
     color: 0xf8fafc,
-    metalness: 0.08,
-    roughness: 0.3,
+    specular: 0x6c7a88,
+    shininess: 54,
   });
-  const rruDarkMat = new THREE.MeshStandardMaterial({
+  const rruDarkMat = new MeshPhongMaterial({
     color: 0x435160,
-    metalness: 0.35,
-    roughness: 0.46,
+    specular: 0x5b6c7d,
+    shininess: 42,
   });
 
   // 1. GROUND COMPOUND: Deep-anchored concrete foundation + 4 leg piers + BTS shelter + carrier ring
@@ -485,7 +509,7 @@ export function buildExistingPhotoLatticeTower(
   const rBase = Math.max(12.5, mastH * 0.088);
   const rTop = Math.max(4.6, rBase * 0.36);
 
-  batch.addBox(rBase * 2.55, rBase * 2.55, 16.0, new THREE.Vector3(0, 0, -4.8), concreteMat);
+  batch.addBox(rBase * 2.55, rBase * 2.55, 16.0, new Vector3(0, 0, -4.8), concreteMat);
   for (let k = 0; k < 4; k++) {
     const ang = (k * Math.PI) / 2 + Math.PI / 4;
     batch.addCylinderZ(Math.cos(ang) * rBase, Math.sin(ang) * rBase, 1.5, 2.2, 2.8, 11.0, 6, concreteMat);
@@ -496,13 +520,13 @@ export function buildExistingPhotoLatticeTower(
   const shelterDist = rBase * 1.48;
   const sx = Math.cos(shelterAngle) * shelterDist;
   const sy = Math.sin(shelterAngle) * shelterDist;
-  const shelterRot = new THREE.Euler(0, 0, shelterAngle);
-  batch.addBox(11.4, 8.4, 15.0, new THREE.Vector3(sx, sy, -5.6), concreteMat, shelterRot);
-  batch.addBox(10.5, 7.5, 8.2, new THREE.Vector3(sx, sy, 5.8), shelterMat, shelterRot);
-  batch.addBox(11.1, 8.1, 1.0, new THREE.Vector3(sx, sy, 10.2), galvanizedMat, shelterRot);
+  const shelterRot = new Euler(0, 0, shelterAngle);
+  batch.addBox(11.4, 8.4, 15.0, new Vector3(sx, sy, -5.6), concreteMat, shelterRot);
+  batch.addBox(10.5, 7.5, 8.2, new Vector3(sx, sy, 5.8), shelterMat, shelterRot);
+  batch.addBox(11.1, 8.1, 1.0, new Vector3(sx, sy, 10.2), galvanizedMat, shelterRot);
   batch.addStrut(
-    new THREE.Vector3(sx * 0.72, sy * 0.72, 8.2),
-    new THREE.Vector3(0, 0, 10.5),
+    new Vector3(sx * 0.72, sy * 0.72, 8.2),
+    new Vector3(0, 0, 10.5),
     0.8,
     0.8,
     galvanizedMat,
@@ -510,14 +534,14 @@ export function buildExistingPhotoLatticeTower(
   );
 
   // Subtle flush carrier identification ring
-  const ringGeo = new THREE.RingGeometry(rBase * 1.9, rBase * 2.18, 32);
-  const ringMat = new THREE.MeshBasicMaterial({
+  const ringGeo = new RingGeometry(rBase * 1.9, rBase * 2.18, 32);
+  const ringMat = new MeshBasicMaterial({
     color: accent,
     transparent: true,
     opacity: 0.62,
-    side: THREE.DoubleSide,
+    side: DoubleSide,
   });
-  const ring = new THREE.Mesh(ringGeo, ringMat);
+  const ring = new Mesh(ringGeo, ringMat);
   ring.position.z = 2.4;
   group.add(ring);
 
@@ -537,16 +561,16 @@ export function buildExistingPhotoLatticeTower(
   // Central internal climbing ladder + coaxial waveguide feeder tray
   const ladderOff = rTop * 0.34;
   batch.addStrut(
-    new THREE.Vector3(ladderOff, -0.7, zStart),
-    new THREE.Vector3(ladderOff, -0.7, platformZ),
+    new Vector3(ladderOff, -0.7, zStart),
+    new Vector3(ladderOff, -0.7, platformZ),
     0.34,
     0.34,
     galvanizedMat,
     4
   );
   batch.addStrut(
-    new THREE.Vector3(ladderOff, 0.7, zStart),
-    new THREE.Vector3(ladderOff, 0.7, platformZ),
+    new Vector3(ladderOff, 0.7, zStart),
+    new Vector3(ladderOff, 0.7, platformZ),
     0.34,
     0.34,
     galvanizedMat,
@@ -554,8 +578,8 @@ export function buildExistingPhotoLatticeTower(
   );
   // Coaxial cable bundle riser next to ladder
   batch.addStrut(
-    new THREE.Vector3(-ladderOff * 0.7, 0, zStart),
-    new THREE.Vector3(-ladderOff * 0.7, 0, platformZ + 8),
+    new Vector3(-ladderOff * 0.7, 0, zStart),
+    new Vector3(-ladderOff * 0.7, 0, platformZ + 8),
     0.75,
     0.65,
     rruDarkMat,
@@ -577,12 +601,12 @@ export function buildExistingPhotoLatticeTower(
     const legR1 = 1.25 - f1 * 0.48;
     const braceR = Math.max(0.36, 0.62 - f0 * 0.22);
 
-    const pts0: THREE.Vector3[] = [];
-    const pts1: THREE.Vector3[] = [];
+    const pts0: Vector3[] = [];
+    const pts1: Vector3[] = [];
     for (let k = 0; k < 4; k++) {
       const ang = (k * Math.PI) / 2 + Math.PI / 4;
-      pts0.push(new THREE.Vector3(Math.cos(ang) * r0, Math.sin(ang) * r0, z0));
-      pts1.push(new THREE.Vector3(Math.cos(ang) * r1, Math.sin(ang) * r1, z1));
+      pts0.push(new Vector3(Math.cos(ang) * r0, Math.sin(ang) * r0, z0));
+      pts1.push(new Vector3(Math.cos(ang) * r1, Math.sin(ang) * r1, z1));
     }
 
     for (let k = 0; k < 4; k++) {
@@ -605,12 +629,12 @@ export function buildExistingPhotoLatticeTower(
 
   // Upper straight red lattice collar above platform up to antenna headframe
   {
-    const pts0: THREE.Vector3[] = [];
-    const pts1: THREE.Vector3[] = [];
+    const pts0: Vector3[] = [];
+    const pts1: Vector3[] = [];
     for (let k = 0; k < 4; k++) {
       const ang = (k * Math.PI) / 2 + Math.PI / 4;
-      pts0.push(new THREE.Vector3(Math.cos(ang) * rTop, Math.sin(ang) * rTop, platformZ));
-      pts1.push(new THREE.Vector3(Math.cos(ang) * rTop, Math.sin(ang) * rTop, crownTopZ));
+      pts0.push(new Vector3(Math.cos(ang) * rTop, Math.sin(ang) * rTop, platformZ));
+      pts1.push(new Vector3(Math.cos(ang) * rTop, Math.sin(ang) * rTop, crownTopZ));
     }
     for (let k = 0; k < 4; k++) {
       const next = (k + 1) % 4;
@@ -630,7 +654,7 @@ export function buildExistingPhotoLatticeTower(
 
   addShroudedMicrowaveDrum(
     batch,
-    new THREE.Vector3(Math.sin(drumAz) * upperTrunkR * 0.9, Math.cos(drumAz) * upperTrunkR * 0.9, upperDrumZ),
+    new Vector3(Math.sin(drumAz) * upperTrunkR * 0.9, Math.cos(drumAz) * upperTrunkR * 0.9, upperDrumZ),
     drumAz,
     Math.max(5.8, mastH * 0.036),
     Math.max(5.2, mastH * 0.032),
@@ -641,7 +665,7 @@ export function buildExistingPhotoLatticeTower(
   );
   addShroudedMicrowaveDrum(
     batch,
-    new THREE.Vector3(
+    new Vector3(
       Math.sin(drumAz + 0.16) * lowerTrunkR * 0.9,
       Math.cos(drumAz + 0.16) * lowerTrunkR * 0.9,
       lowerDrumZ
@@ -699,8 +723,8 @@ export function buildExistingPhotoLatticeTower(
   // 6. LIGHTNING ARRESTOR ROD + TWIN RED AVIATION OBSTRUCTION BEACONS
   const finialTopZ = crownTopZ + Math.max(16, mastH * 0.11);
   batch.addStrut(
-    new THREE.Vector3(0, 0, crownTopZ),
-    new THREE.Vector3(0, 0, finialTopZ),
+    new Vector3(0, 0, crownTopZ),
+    new Vector3(0, 0, finialTopZ),
     0.65,
     0.18,
     galvanizedMat,
@@ -709,8 +733,8 @@ export function buildExistingPhotoLatticeTower(
   // Small dual-lamp crossbar just below lightning tip
   const beaconZ = crownTopZ + Math.max(9, mastH * 0.06);
   batch.addStrut(
-    new THREE.Vector3(-2.6, 0, beaconZ),
-    new THREE.Vector3(2.6, 0, beaconZ),
+    new Vector3(-2.6, 0, beaconZ),
+    new Vector3(2.6, 0, beaconZ),
     0.32,
     0.32,
     aviationRedMat,
@@ -720,19 +744,19 @@ export function buildExistingPhotoLatticeTower(
   batch.flushInto(group);
 
   // Compact glowing aviation red strobe domes (animated gently)
-  const strobeCoreMat = new THREE.MeshBasicMaterial({ color: 0xff4b3e });
-  const strobeAuraMat = new THREE.MeshBasicMaterial({
+  const strobeCoreMat = new MeshBasicMaterial({ color: 0xff4b3e });
+  const strobeAuraMat = new MeshBasicMaterial({
     color: 0xff3b30,
     transparent: true,
     opacity: 0.32,
     depthWrite: false,
   });
   for (const bx of [-2.4, 2.4]) {
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(1.15, 8, 8), strobeCoreMat);
+    const dome = new Mesh(new SphereGeometry(1.15, 8, 8), strobeCoreMat);
     dome.position.set(bx, 0, beaconZ + 1.1);
     group.add(dome);
   }
-  const aura = new THREE.Mesh(new THREE.SphereGeometry(4.4, 12, 12), strobeAuraMat);
+  const aura = new Mesh(new SphereGeometry(4.4, 12, 12), strobeAuraMat);
   aura.position.set(0, 0, beaconZ + 1.1);
   group.add(aura);
   anim.beaconGlows.push({
@@ -749,47 +773,47 @@ export function buildExistingPhotoLatticeTower(
  * red-and-white existing town cellular towers and taller proposed macro towers).
  */
 export function buildRelayFeedMast(
-  basePos: THREE.Vector3,
+  basePos: Vector3,
   mastH: number,
   accentHex: string
-): THREE.Group {
-  const group = new THREE.Group();
+): Group {
+  const group = new Group();
   group.position.copy(basePos);
   const batch = new GeometryBatcher();
 
-  const steelMat = new THREE.MeshStandardMaterial({
+  const steelMat = new MeshPhongMaterial({
     color: 0xcbd5e1,
-    metalness: 0.72,
-    roughness: 0.34,
+    specular: 0xaab8c8,
+    shininess: 76,
   });
-  const darkMat = new THREE.MeshStandardMaterial({
+  const darkMat = new MeshPhongMaterial({
     color: 0x2a394a,
-    metalness: 0.55,
-    roughness: 0.5,
+    specular: 0x4b5c6e,
+    shininess: 42,
   });
-  const solarMat = new THREE.MeshStandardMaterial({
+  const solarMat = new MeshPhongMaterial({
     color: 0x16314c,
-    metalness: 0.65,
-    roughness: 0.24,
+    specular: 0x6b9ac4,
+    shininess: 92,
   });
-  const accent = new THREE.Color(accentHex);
+  const accent = new Color(accentHex);
 
   const rBase = Math.max(8, mastH * 0.068);
   const rTop = Math.max(3.4, rBase * 0.42);
-  batch.addBox(rBase * 2.3, rBase * 2.3, 14.0, new THREE.Vector3(0, 0, -4.2), darkMat);
+  batch.addBox(rBase * 2.3, rBase * 2.3, 14.0, new Vector3(0, 0, -4.2), darkMat);
 
   // Small off-grid solar panel rack at base
   batch.addBox(
     7.5,
     5.2,
     0.55,
-    new THREE.Vector3(rBase * 1.25, 0, 5.2),
+    new Vector3(rBase * 1.25, 0, 5.2),
     solarMat,
-    new THREE.Euler(0.32, 0, 0)
+    new Euler(0.32, 0, 0)
   );
   batch.addStrut(
-    new THREE.Vector3(rBase * 1.25, 0, 1.5),
-    new THREE.Vector3(rBase * 1.25, 0, 5.0),
+    new Vector3(rBase * 1.25, 0, 1.5),
+    new Vector3(rBase * 1.25, 0, 5.0),
     0.55,
     0.55,
     steelMat,
@@ -808,12 +832,12 @@ export function buildRelayFeedMast(
     const z1 = zStart + (b + 1) * span;
     const r0 = rBase + (rTop - rBase) * f0;
     const r1 = rBase + (rTop - rBase) * f1;
-    const pts0: THREE.Vector3[] = [];
-    const pts1: THREE.Vector3[] = [];
+    const pts0: Vector3[] = [];
+    const pts1: Vector3[] = [];
     for (let k = 0; k < 3; k++) {
       const ang = (k * Math.PI * 2) / 3;
-      pts0.push(new THREE.Vector3(Math.cos(ang) * r0, Math.sin(ang) * r0, z0));
-      pts1.push(new THREE.Vector3(Math.cos(ang) * r1, Math.sin(ang) * r1, z1));
+      pts0.push(new Vector3(Math.cos(ang) * r0, Math.sin(ang) * r0, z0));
+      pts1.push(new Vector3(Math.cos(ang) * r1, Math.sin(ang) * r1, z1));
     }
     for (let k = 0; k < 3; k++) {
       const next = (k + 1) % 3;
@@ -825,8 +849,8 @@ export function buildRelayFeedMast(
 
   // Lightning finial
   batch.addStrut(
-    new THREE.Vector3(0, 0, topZ),
-    new THREE.Vector3(0, 0, mastH + 8),
+    new Vector3(0, 0, topZ),
+    new Vector3(0, 0, mastH + 8),
     0.45,
     0.15,
     steelMat,
@@ -834,16 +858,16 @@ export function buildRelayFeedMast(
   );
   batch.flushInto(group);
 
-  const ring = new THREE.Mesh(
-    new THREE.RingGeometry(rBase * 1.6, rBase * 1.88, 24),
-    new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
+  const ring = new Mesh(
+    new RingGeometry(rBase * 1.6, rBase * 1.88, 24),
+    new MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.65, side: DoubleSide })
   );
   ring.position.z = 2.0;
   group.add(ring);
 
-  const tip = new THREE.Mesh(
-    new THREE.SphereGeometry(2.2, 10, 10),
-    new THREE.MeshBasicMaterial({ color: accent })
+  const tip = new Mesh(
+    new SphereGeometry(2.2, 10, 10),
+    new MeshBasicMaterial({ color: accent })
   );
   tip.position.z = topZ + 3;
   group.add(tip);
@@ -867,86 +891,86 @@ export function buildRelayFeedMast(
  */
 export function buildProposedMacroTower(
   tower: ProposedTower,
-  basePos: THREE.Vector3,
+  basePos: Vector3,
   mastH: number,
   isSelected: boolean,
   isLight: boolean,
   dimmed: boolean,
   index: number,
   anim: TowerAnimHooks
-): THREE.Group {
-  const group = new THREE.Group();
+): Group {
+  const group = new Group();
   group.position.copy(basePos);
   const batch = new GeometryBatcher();
 
   const primaryAccent = isSelected
-    ? new THREE.Color(isLight ? 0xd97706 : 0xf0be56) // Signal brass-gold when selected
-    : new THREE.Color(isLight ? 0x0284c7 : 0x38d9f5); // Clean ice-cyan when unselected
-  const secondaryAccent = new THREE.Color(isSelected ? 0xfff3c4 : 0xbef5ff);
+    ? new Color(isLight ? 0xd97706 : 0xf0be56) // Signal brass-gold when selected
+    : new Color(isLight ? 0x0284c7 : 0x38d9f5); // Clean ice-cyan when unselected
+  const secondaryAccent = new Color(isSelected ? 0xfff3c4 : 0xbef5ff);
   const opacityScale = dimmed ? 0.34 : 1.0;
 
-  // Realistic next-gen marine galvanized + architectural slate palette (balanced PBR for non-IBL scene)
-  const galvanizedMat = new THREE.MeshStandardMaterial({
+  // Realistic next-gen marine galvanized + architectural slate palette (fast-compiling Phong)
+  const galvanizedMat = new MeshPhongMaterial({
     color: isLight ? 0xdbe4ee : 0xe4edf6,
-    metalness: 0.4,
-    roughness: 0.35,
+    specular: 0xa6bad0,
+    shininess: 72,
     transparent: dimmed,
     opacity: opacityScale,
   });
-  const slateSteelMat = new THREE.MeshStandardMaterial({
+  const slateSteelMat = new MeshPhongMaterial({
     color: isLight ? 0x465a6e : 0x4d647a,
-    metalness: 0.38,
-    roughness: 0.4,
+    specular: 0x647a90,
+    shininess: 54,
     transparent: dimmed,
     opacity: opacityScale,
   });
-  const concreteMat = new THREE.MeshStandardMaterial({
+  const concreteMat = new MeshPhongMaterial({
     color: isLight ? 0x8f9aa6 : 0x677483,
-    metalness: 0.12,
-    roughness: 0.85,
+    specular: 0x1e242b,
+    shininess: 10,
     transparent: dimmed,
     opacity: opacityScale,
   });
-  const radomeWhiteMat = new THREE.MeshStandardMaterial({
+  const radomeWhiteMat = new MeshPhongMaterial({
     color: 0xf8fafc,
-    metalness: 0.08,
-    roughness: 0.28,
+    specular: 0x707e8c,
+    shininess: 58,
     transparent: dimmed,
     opacity: opacityScale,
   });
-  const rruDarkMat = new THREE.MeshStandardMaterial({
+  const rruDarkMat = new MeshPhongMaterial({
     color: 0x3d4d5e,
-    metalness: 0.38,
-    roughness: 0.42,
+    specular: 0x5c6e80,
+    shininess: 48,
     transparent: dimmed,
     opacity: opacityScale,
   });
-  const solarCellMat = new THREE.MeshStandardMaterial({
+  const solarCellMat = new MeshPhongMaterial({
     color: 0x1d476e,
-    metalness: 0.45,
-    roughness: 0.22,
+    specular: 0x72a2cc,
+    shininess: 95,
     transparent: dimmed,
     opacity: opacityScale,
   });
-  const accentTrimMat = new THREE.MeshStandardMaterial({
+  const accentTrimMat = new MeshPhongMaterial({
     color: primaryAccent,
     emissive: primaryAccent,
     emissiveIntensity: isSelected ? 0.58 : 0.38,
-    metalness: 0.35,
-    roughness: 0.32,
+    specular: 0xbcd4e8,
+    shininess: 68,
     transparent: dimmed,
     opacity: opacityScale,
   });
-  const glowMat = new THREE.MeshBasicMaterial({
+  const glowMat = new MeshBasicMaterial({
     color: primaryAccent,
     transparent: true,
     opacity: (isSelected ? 0.94 : 0.8) * opacityScale,
   });
-  const softGlowMat = new THREE.MeshBasicMaterial({
+  const softGlowMat = new MeshBasicMaterial({
     color: primaryAccent,
     transparent: true,
     opacity: (isSelected ? 0.34 : 0.22) * opacityScale,
-    side: THREE.DoubleSide,
+    side: DoubleSide,
     depthWrite: false,
   });
 
@@ -960,23 +984,23 @@ export function buildProposedMacroTower(
 
   // Modern off-grid LiFePO4 battery / BTS shelter on deep ridge footing with angled rooftop solar PV array
   const shelterDist = rBase * 1.38;
-  const sPos = new THREE.Vector3(shelterDist, -rBase * 0.35, 7.6);
-  batch.addBox(13.6, 10.0, 18.0, new THREE.Vector3(sPos.x, sPos.y, -6.1), concreteMat);
+  const sPos = new Vector3(shelterDist, -rBase * 0.35, 7.6);
+  batch.addBox(13.6, 10.0, 18.0, new Vector3(sPos.x, sPos.y, -6.1), concreteMat);
   batch.addBox(12.5, 9.0, 9.4, sPos, galvanizedMat);
-  batch.addBox(13.0, 9.5, 1.1, sPos.clone().add(new THREE.Vector3(0, 0, 5.1)), slateSteelMat);
+  batch.addBox(13.0, 9.5, 1.1, sPos.clone().add(new Vector3(0, 0, 5.1)), slateSteelMat);
   // Dual tilted rooftop solar arrays
   batch.addBox(
     13.8,
     10.4,
     0.7,
-    sPos.clone().add(new THREE.Vector3(0, 0, 7.3)),
+    sPos.clone().add(new Vector3(0, 0, 7.3)),
     solarCellMat,
-    new THREE.Euler(0.24, 0, 0)
+    new Euler(0.24, 0, 0)
   );
   // Ice-bridge cable gantry connecting shelter to tower trunk
   batch.addStrut(
-    sPos.clone().add(new THREE.Vector3(-6.2, 0.5, 2.4)),
-    new THREE.Vector3(rBase * 0.35, 0, 11.2),
+    sPos.clone().add(new Vector3(-6.2, 0.5, 2.4)),
+    new Vector3(rBase * 0.35, 0, 11.2),
     0.9,
     0.9,
     slateSteelMat,
@@ -985,36 +1009,36 @@ export function buildProposedMacroTower(
 
   // Glowing perimeter collar + rotating telemetry reticle + animated expanding radar pulse
   const collarR = rBase * 1.66;
-  const baseCollar = new THREE.Mesh(new THREE.RingGeometry(collarR, collarR + 3.2, 32), glowMat);
+  const baseCollar = new Mesh(new RingGeometry(collarR, collarR + 3.2, 32), glowMat);
   baseCollar.position.z = 3.2;
   group.add(baseCollar);
 
-  const groundAura = new THREE.Mesh(
-    new THREE.RingGeometry(collarR + 3, collarR + (isSelected ? 42 : 28), 36),
-    new THREE.MeshBasicMaterial({
+  const groundAura = new Mesh(
+    new RingGeometry(collarR + 3, collarR + (isSelected ? 42 : 28), 36),
+    new MeshBasicMaterial({
       color: primaryAccent,
       transparent: true,
       opacity: (isSelected ? 0.14 : 0.08) * opacityScale,
-      side: THREE.DoubleSide,
+      side: DoubleSide,
       depthWrite: false,
     })
   );
   groundAura.position.z = 2.6;
   group.add(groundAura);
 
-  const reticleGroup = new THREE.Group();
+  const reticleGroup = new Group();
   reticleGroup.position.z = 3.0;
   const reticleRadius = collarR + (isSelected ? 22 : 14);
-  reticleGroup.add(new THREE.Mesh(new THREE.RingGeometry(reticleRadius - 2.0, reticleRadius, 48), softGlowMat));
-  const tickMat = new THREE.MeshBasicMaterial({
+  reticleGroup.add(new Mesh(new RingGeometry(reticleRadius - 2.0, reticleRadius, 48), softGlowMat));
+  const tickMat = new MeshBasicMaterial({
     color: primaryAccent,
     transparent: true,
     opacity: (isSelected ? 0.85 : 0.45) * opacityScale,
-    side: THREE.DoubleSide,
+    side: DoubleSide,
   });
   for (let t = 0; t < 6; t++) {
     const ang = (t * Math.PI) / 3;
-    const tick = new THREE.Mesh(new THREE.PlaneGeometry(2.6, isSelected ? 12 : 8), tickMat);
+    const tick = new Mesh(new PlaneGeometry(2.6, isSelected ? 12 : 8), tickMat);
     tick.position.set(Math.cos(ang) * (reticleRadius + 5.5), Math.sin(ang) * (reticleRadius + 5.5), 0.4);
     tick.rotation.z = ang - Math.PI / 2;
     reticleGroup.add(tick);
@@ -1025,14 +1049,14 @@ export function buildProposedMacroTower(
   }
 
   if (!dimmed) {
-    const pulseMat = new THREE.MeshBasicMaterial({
+    const pulseMat = new MeshBasicMaterial({
       color: primaryAccent,
       transparent: true,
       opacity: 0.46,
-      side: THREE.DoubleSide,
+      side: DoubleSide,
       depthWrite: false,
     });
-    const pulseMesh = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.0, 48), pulseMat);
+    const pulseMesh = new Mesh(new RingGeometry(0.92, 1.0, 48), pulseMat);
     pulseMesh.position.z = 2.8;
     const baseR = collarR + (isSelected ? 16 : 8);
     pulseMesh.scale.set(baseR, baseR, 1);
@@ -1079,10 +1103,10 @@ export function buildProposedMacroTower(
     }
 
     // Recessed dark-steel base access door + exterior climbing safety rail
-    batch.addBox(3.8, 2.0, 12.0, new THREE.Vector3(0, monoBaseR * 0.94, zStart + 8), slateSteelMat);
+    batch.addBox(3.8, 2.0, 12.0, new Vector3(0, monoBaseR * 0.94, zStart + 8), slateSteelMat);
     batch.addStrut(
-      new THREE.Vector3(-monoBaseR * 1.08, 0, zStart),
-      new THREE.Vector3(-monoTopR * 1.12, 0, platformZ),
+      new Vector3(-monoBaseR * 1.08, 0, zStart),
+      new Vector3(-monoTopR * 1.12, 0, platformZ),
       0.55,
       0.45,
       slateSteelMat,
@@ -1092,8 +1116,8 @@ export function buildProposedMacroTower(
     for (let k = 0; k < 4; k++) {
       const ang = (k * Math.PI) / 2 + Math.PI / 4;
       batch.addStrut(
-        new THREE.Vector3(Math.cos(ang) * monoBaseR * 1.02, Math.sin(ang) * monoBaseR * 1.02, zStart + 8),
-        new THREE.Vector3(Math.cos(ang) * monoTopR * 1.04, Math.sin(ang) * monoTopR * 1.04, platformZ - 6),
+        new Vector3(Math.cos(ang) * monoBaseR * 1.02, Math.sin(ang) * monoBaseR * 1.02, zStart + 8),
+        new Vector3(Math.cos(ang) * monoTopR * 1.04, Math.sin(ang) * monoTopR * 1.04, platformZ - 6),
         0.55,
         0.4,
         accentTrimMat,
@@ -1109,8 +1133,8 @@ export function buildProposedMacroTower(
 
     // Central waveguide cable riser
     batch.addStrut(
-      new THREE.Vector3(0, 0, zStart),
-      new THREE.Vector3(0, 0, platformZ + 4),
+      new Vector3(0, 0, zStart),
+      new Vector3(0, 0, platformZ + 4),
       0.85,
       0.75,
       rruDarkMat,
@@ -1120,12 +1144,12 @@ export function buildProposedMacroTower(
     for (let b = 0; b < bays; b++) {
       const z0 = zStart + b * bayH;
       const z1 = z0 + bayH;
-      const pts0: THREE.Vector3[] = [];
-      const pts1: THREE.Vector3[] = [];
+      const pts0: Vector3[] = [];
+      const pts1: Vector3[] = [];
       for (let k = 0; k < 3; k++) {
         const ang = (k * Math.PI * 2) / 3;
-        pts0.push(new THREE.Vector3(Math.cos(ang) * mastR, Math.sin(ang) * mastR, z0));
-        pts1.push(new THREE.Vector3(Math.cos(ang) * mastR, Math.sin(ang) * mastR, z1));
+        pts0.push(new Vector3(Math.cos(ang) * mastR, Math.sin(ang) * mastR, z0));
+        pts1.push(new Vector3(Math.cos(ang) * mastR, Math.sin(ang) * mastR, z1));
       }
       for (let k = 0; k < 3; k++) {
         const next = (k + 1) % 3;
@@ -1144,7 +1168,7 @@ export function buildProposedMacroTower(
       batch.addTorusZ(gz + 0.9, mastR * 1.48, 0.42, 6, 18, accentTrimMat);
     }
 
-    const stayMat = new THREE.LineBasicMaterial({
+    const stayMat = new LineBasicMaterial({
       color: isLight ? 0x334155 : 0xcbd5e1,
       transparent: true,
       opacity: 0.72 * opacityScale,
@@ -1159,10 +1183,10 @@ export function buildProposedMacroTower(
 
       for (const gz of guyHeights) {
         const pts = [
-          new THREE.Vector3(Math.cos(ang) * mastR * 1.4, Math.sin(ang) * mastR * 1.4, gz),
-          new THREE.Vector3(ax, ay, 10.5),
+          new Vector3(Math.cos(ang) * mastR * 1.4, Math.sin(ang) * mastR * 1.4, gz),
+          new Vector3(ax, ay, 10.5),
         ];
-        group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), stayMat));
+        group.add(new Line(new BufferGeometry().setFromPoints(pts), stayMat));
       }
     }
   } else {
@@ -1180,32 +1204,32 @@ export function buildProposedMacroTower(
 
     // Internal climbing ladder + shielded coax waveguide spine + subtle glowing fiber conduit
     batch.addStrut(
-      new THREE.Vector3(rTop * 0.32, -0.8, zStart),
-      new THREE.Vector3(rTop * 0.32, -0.8, platformZ),
+      new Vector3(rTop * 0.32, -0.8, zStart),
+      new Vector3(rTop * 0.32, -0.8, platformZ),
       0.38,
       0.38,
       galvanizedMat,
       4
     );
     batch.addStrut(
-      new THREE.Vector3(rTop * 0.32, 0.8, zStart),
-      new THREE.Vector3(rTop * 0.32, 0.8, platformZ),
+      new Vector3(rTop * 0.32, 0.8, zStart),
+      new Vector3(rTop * 0.32, 0.8, platformZ),
       0.38,
       0.38,
       galvanizedMat,
       4
     );
     batch.addStrut(
-      new THREE.Vector3(-rTop * 0.25, 0, zStart),
-      new THREE.Vector3(-rTop * 0.25, 0, platformZ + 10),
+      new Vector3(-rTop * 0.25, 0, zStart),
+      new Vector3(-rTop * 0.25, 0, platformZ + 10),
       1.05,
       0.85,
       rruDarkMat,
       6
     );
     batch.addStrut(
-      new THREE.Vector3(0, 0, zStart + 4),
-      new THREE.Vector3(0, 0, platformZ),
+      new Vector3(0, 0, zStart + 4),
+      new Vector3(0, 0, platformZ),
       0.75,
       0.55,
       accentTrimMat,
@@ -1224,12 +1248,12 @@ export function buildProposedMacroTower(
       const legR1 = 1.65 - f1 * 0.65;
       const braceR = Math.max(0.42, 0.78 - f0 * 0.28);
 
-      const pts0: THREE.Vector3[] = [];
-      const pts1: THREE.Vector3[] = [];
+      const pts0: Vector3[] = [];
+      const pts1: Vector3[] = [];
       for (let k = 0; k < 4; k++) {
         const ang = (k * Math.PI) / 2 + Math.PI / 4;
-        pts0.push(new THREE.Vector3(Math.cos(ang) * r0, Math.sin(ang) * r0, z0));
-        pts1.push(new THREE.Vector3(Math.cos(ang) * r1, Math.sin(ang) * r1, z1));
+        pts0.push(new Vector3(Math.cos(ang) * r0, Math.sin(ang) * r0, z0));
+        pts1.push(new Vector3(Math.cos(ang) * r1, Math.sin(ang) * r1, z1));
       }
 
       for (let k = 0; k < 4; k++) {
@@ -1248,12 +1272,12 @@ export function buildProposedMacroTower(
 
     // Upper straight lattice head trunk from platform to crown
     {
-      const pts0: THREE.Vector3[] = [];
-      const pts1: THREE.Vector3[] = [];
+      const pts0: Vector3[] = [];
+      const pts1: Vector3[] = [];
       for (let k = 0; k < 4; k++) {
         const ang = (k * Math.PI) / 2 + Math.PI / 4;
-        pts0.push(new THREE.Vector3(Math.cos(ang) * rTop, Math.sin(ang) * rTop, platformZ));
-        pts1.push(new THREE.Vector3(Math.cos(ang) * rTop, Math.sin(ang) * rTop, crownTopZ));
+        pts0.push(new Vector3(Math.cos(ang) * rTop, Math.sin(ang) * rTop, platformZ));
+        pts1.push(new Vector3(Math.cos(ang) * rTop, Math.sin(ang) * rTop, crownTopZ));
       }
       for (let k = 0; k < 4; k++) {
         const next = (k + 1) % 4;
@@ -1340,7 +1364,7 @@ export function buildProposedMacroTower(
   const mwZ = platformZ - Math.max(20, mastH * 0.11);
   addShroudedMicrowaveDrum(
     batch,
-    new THREE.Vector3(Math.sin(mwAz) * headTrunkR * 1.05, Math.cos(mwAz) * headTrunkR * 1.05, mwZ),
+    new Vector3(Math.sin(mwAz) * headTrunkR * 1.05, Math.cos(mwAz) * headTrunkR * 1.05, mwZ),
     mwAz,
     Math.max(5.8, mastH * 0.028),
     Math.max(5.8, mastH * 0.026),
@@ -1353,8 +1377,8 @@ export function buildProposedMacroTower(
   // 6. LIGHTNING ARRESTOR FINIAL, GPS TIMING DOME & AVIATION OBSTRUCTION BEACON
   const finialTopZ = crownTopZ + Math.max(26, mastH * 0.11);
   batch.addStrut(
-    new THREE.Vector3(0, 0, crownTopZ),
-    new THREE.Vector3(0, 0, finialTopZ),
+    new Vector3(0, 0, crownTopZ),
+    new Vector3(0, 0, finialTopZ),
     0.85,
     0.22,
     galvanizedMat,
@@ -1365,8 +1389,8 @@ export function buildProposedMacroTower(
 
   // GPS timing dome on small offset bracket
   batch.addStrut(
-    new THREE.Vector3(0, 0, crownTopZ + 2),
-    new THREE.Vector3(headTrunkR * 0.9, 0, crownTopZ + 5),
+    new Vector3(0, 0, crownTopZ + 2),
+    new Vector3(headTrunkR * 0.9, 0, crownTopZ + 5),
     0.35,
     0.35,
     galvanizedMat,
@@ -1378,9 +1402,9 @@ export function buildProposedMacroTower(
 
   // Pulsing crown aviation beacon (crisp architectural strobe orb + clean halo)
   const beaconZ = finialTopZ - 3.0;
-  const beaconCore = new THREE.Mesh(
-    new THREE.SphereGeometry(2.4, 12, 12),
-    new THREE.MeshBasicMaterial({
+  const beaconCore = new Mesh(
+    new SphereGeometry(2.4, 12, 12),
+    new MeshBasicMaterial({
       color: secondaryAccent,
       transparent: dimmed,
       opacity: opacityScale,
@@ -1389,13 +1413,13 @@ export function buildProposedMacroTower(
   beaconCore.position.z = beaconZ;
   group.add(beaconCore);
 
-  const beaconAuraMat = new THREE.MeshBasicMaterial({
+  const beaconAuraMat = new MeshBasicMaterial({
     color: primaryAccent,
     transparent: true,
     opacity: (isSelected ? 0.34 : 0.22) * opacityScale,
     depthWrite: false,
   });
-  const beaconAura = new THREE.Mesh(new THREE.SphereGeometry(7.2, 16, 16), beaconAuraMat);
+  const beaconAura = new Mesh(new SphereGeometry(7.2, 16, 16), beaconAuraMat);
   beaconAura.position.z = beaconZ;
   group.add(beaconAura);
 

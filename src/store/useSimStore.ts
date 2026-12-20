@@ -11,7 +11,6 @@ import { DEFAULT_K_FACTOR } from '../rf/constants';
 import type { DemGrid } from '../rf/demLoader';
 import type { CoverageResult, SolverBackend } from '../rf/gpuSolver';
 import type {
-  AppMode,
   CarrierName,
   ExistingTowerFeature,
   FeedNetwork,
@@ -37,7 +36,7 @@ export const transientDragState = {
   groundElevationM: 0,
 };
 
-export type ComparisonMode = 'after' | 'before' | 'split';
+export type ComparisonMode = 'after' | 'before';
 export type BasemapStyle = 'dark-topo' | 'relief' | 'satellite';
 export type UiTheme = 'dark' | 'light';
 export type InspectorPanel = 'none' | 'tower' | 'layers';
@@ -50,16 +49,7 @@ export interface ExistingTowerFilters {
   showDistanceRings: boolean;
 }
 
-export interface CursorTelemetry {
-  lng: number;
-  lat: number;
-  elevationM: number;
-  rsrpDbm: number;
-  beforeRsrpDbm: number;
-}
-
 export interface SimState {
-  appMode: AppMode;
   uiTheme: UiTheme;
   inspectorPanel: InspectorPanel;
   leftPanelOpen: boolean;
@@ -72,7 +62,6 @@ export interface SimState {
 
   // Map & comparison
   comparisonMode: ComparisonMode;
-  splitPercent: number;
   basemapStyle: BasemapStyle;
   activeCameraPresetId: string;
   cameraRequest: (CameraPreset & { nonce: number }) | null;
@@ -87,7 +76,6 @@ export interface SimState {
   beforeCoverage: CoverageResult | null;
   /** Who each tower serves, and the signal where people live in each barangay */
   populationServed: PopulationServed | null;
-  cursorTelemetry: CursorTelemetry | null;
 
   // Proposed towers
   proposedTowers: ProposedTower[];
@@ -116,11 +104,7 @@ export interface SimState {
   /** Ask the map to frame these points */
   fitRequest: { points: [number, number][]; nonce: number } | null;
 
-  // Guided story in Present mode
-  storyStep: number;
-
   // Actions
-  setAppMode: (mode: AppMode) => void;
   setUiTheme: (theme: UiTheme) => void;
   toggleUiTheme: () => void;
   setInspectorPanel: (panel: InspectorPanel) => void;
@@ -132,7 +116,6 @@ export interface SimState {
   setHelpOpen: (open: boolean) => void;
   setPlacementMode: (active: boolean) => void;
   setComparisonMode: (mode: ComparisonMode) => void;
-  setSplitPercent: (pct: number) => void;
   setBasemapStyle: (style: BasemapStyle) => void;
   flyToPreset: (presetId: string) => void;
   flyToCoords: (lng: number, lat: number, zoom?: number, pitch?: number, bearing?: number) => void;
@@ -148,7 +131,6 @@ export interface SimState {
     served: PopulationServed;
   }) => void;
   setSolving: (solving: boolean) => void;
-  setCursorTelemetry: (telemetry: CursorTelemetry | null) => void;
   setHighlightedBarangayId: (id: string | null) => void;
 
   addTower: (lng: number, lat: number, groundElevationM: number) => void;
@@ -186,7 +168,6 @@ export interface SimState {
   focusTower: (id: string) => void;
   /** Frame the whole path that feeds a tower */
   showFeedPath: (towerId: string) => void;
-  setStoryStep: (step: number) => void;
 }
 
 /** Standard radio fields shared by every proposed tower (same equipment as the existing sites). */
@@ -254,7 +235,6 @@ function markHelpSeen() {
 const TOWER_COLORS = ['#ffffff', '#d4d4d8', '#e4e4e7', '#a1a1aa', '#f4f4f5', '#fafafa'];
 
 export const useSimStore = create<SimState>((set, get) => ({
-  appMode: 'engineer',
   uiTheme: 'dark',
   inspectorPanel: 'none',
   leftPanelOpen: false,
@@ -266,7 +246,6 @@ export const useSimStore = create<SimState>((set, get) => ({
   placementMode: false,
 
   comparisonMode: 'after',
-  splitPercent: 50,
   basemapStyle: 'relief',
   activeCameraPresetId: 'san-pascual',
   cameraRequest: null,
@@ -279,7 +258,6 @@ export const useSimStore = create<SimState>((set, get) => ({
   afterCoverage: null,
   beforeCoverage: null,
   populationServed: null,
-  cursorTelemetry: null,
 
   proposedTowers: INITIAL_TOWERS,
   selectedTowerId: INITIAL_TOWERS[0].id,
@@ -328,19 +306,7 @@ export const useSimStore = create<SimState>((set, get) => ({
   selectedHopId: null,
   showFeedLinks: true,
   fitRequest: null,
-  storyStep: 0,
 
-  setAppMode: (mode) =>
-    set((s) => ({
-      appMode: mode,
-      inspectorPanel: mode === 'lgu' ? 'none' : s.inspectorPanel,
-      leftPanelOpen: mode === 'lgu' ? false : s.leftPanelOpen,
-      backhaulOpen: mode === 'lgu' ? false : s.backhaulOpen,
-      placementMode: mode === 'lgu' ? false : s.placementMode,
-      comparisonMode: mode === 'lgu' ? s.comparisonMode : 'after',
-      storyStep: 0,
-      scorecardOpen: true,
-    })),
   setUiTheme: (theme) => set({ uiTheme: theme }),
   toggleUiTheme: () => set((s) => ({ uiTheme: s.uiTheme === 'dark' ? 'light' : 'dark' })),
   setInspectorPanel: (panel) =>
@@ -376,7 +342,6 @@ export const useSimStore = create<SimState>((set, get) => ({
   },
   setPlacementMode: (active) => set({ placementMode: active }),
   setComparisonMode: (mode) => set({ comparisonMode: mode }),
-  setSplitPercent: (pct) => set({ splitPercent: Math.max(5, Math.min(95, pct)) }),
   setBasemapStyle: (style) => set({ basemapStyle: style }),
 
   flyToPreset: (presetId) => {
@@ -442,7 +407,6 @@ export const useSimStore = create<SimState>((set, get) => ({
       isSolving: false,
     })),
   setSolving: (solving) => set({ isSolving: solving }),
-  setCursorTelemetry: (telemetry) => set({ cursorTelemetry: telemetry }),
   setHighlightedBarangayId: (id) => set({ highlightedBarangayId: id }),
 
   addTower: (lng, lat, groundElevationM) =>
@@ -678,6 +642,4 @@ export const useSimStore = create<SimState>((set, get) => ({
     ]);
     set({ fitRequest: { points, nonce: Date.now() } });
   },
-
-  setStoryStep: (step) => set({ storyStep: step }),
 }));

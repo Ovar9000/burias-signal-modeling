@@ -14,7 +14,7 @@ const RUN_EVAL = path.join(REPO_ROOT, 'scripts', 'bench', 'runEval.mjs');
 
 describe('GPU Showcase End-to-End Quality & Performance Gate', () => {
   it(
-    'meets sub-1.5s cold load, zero regressions, live 3D animation, and exact scorecard parity on GPU',
+    'meets sub-1s cold load, zero regressions, live 3D animation, and exact scorecard parity on GPU',
     () => {
       const distIndex = path.join(REPO_ROOT, 'dist', 'index.html');
       expect(fs.existsSync(distIndex), 'Run `npm run build` before `npm run test:gpu`').toBe(true);
@@ -30,7 +30,7 @@ describe('GPU Showcase End-to-End Quality & Performance Gate', () => {
 
         expect(report.gpuInfo.webgl2).toBe(true);
         expect(report.coldLoad.consoleErrors).toEqual([]);
-        expect(report.coldLoad.fullReadyMs.median).toBeLessThan(1500);
+        expect(report.coldLoad.fullReadyMs.median).toBeLessThan(1000);
         expect(report.coldLoad.totalBlockingMs.median).toBeLessThan(250);
         expect(report.coldLoad.maxLongTaskMs.median).toBeLessThan(180);
         expect(report.coldLoad.toDataUrlCount).toBe(0);
@@ -46,7 +46,6 @@ describe('GPU Showcase End-to-End Quality & Performance Gate', () => {
         expect(report.interactive.scorecardBefore.hero).toBe('7%');
         expect(report.interactive.interactions.themeToggleMs.median).toBeLessThan(120);
         expect(report.interactive.interactions.beforeSwitchMs).toBeLessThan(200);
-        expect(report.interactive.interactions.splitSwitchMs).toBeLessThan(200);
         expect(report.interactive.interactions.backhaulOpenMs).toBeLessThan(250);
       } finally {
         fs.rmSync(outDir, { recursive: true, force: true });

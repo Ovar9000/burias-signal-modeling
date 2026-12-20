@@ -1,14 +1,15 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { BarangayScorecard } from './components/BarangayScorecard';
 import { FloatingHud } from './components/FloatingHud';
-import { LeftPanel } from './components/LeftPanel';
 import { SignalLegend } from './components/SignalLegend';
 import { StatusBanner } from './components/StatusBanner';
-import { StoryBar } from './components/StoryBar';
 import { MapViewport } from './map/MapViewport';
-import { useSimStore, type ComparisonMode } from './store/useSimStore';
+import { useSimStore } from './store/useSimStore';
 
-// Lazy-load secondary drawers and dialogs (keeps modal code off the initial critical path)
+// Lazy-load secondary drawers and dialogs (keeps ~75 KB of drawer/panel code off initial critical path)
+const LeftPanel = lazy(() =>
+  import('./components/LeftPanel').then((m) => ({ default: m.LeftPanel }))
+);
 const BackhaulDrawer = lazy(() =>
   import('./components/BackhaulDrawer').then((m) => ({ default: m.BackhaulDrawer }))
 );
@@ -24,6 +25,7 @@ const HelpGuide = lazy(() =>
 
 export function App() {
   const uiTheme = useSimStore((s) => s.uiTheme);
+  const inspectorPanel = useSimStore((s) => s.inspectorPanel);
   const backhaulOpen = useSimStore((s) => s.backhaulOpen);
   const methodologyOpen = useSimStore((s) => s.methodologyOpen);
   const exportOpen = useSimStore((s) => s.exportOpen);
@@ -34,7 +36,7 @@ export function App() {
     document.documentElement.dataset.theme = uiTheme;
   }, [uiTheme]);
 
-  // Global keyboard shortcuts (1-4 tools, P Present mode, Esc collapse)
+  // Global keyboard shortcuts (1-4 tools, E eye-level, Esc collapse)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -61,23 +63,15 @@ export function App() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       const k = e.key.toLowerCase();
-      if (k === 'p') {
-        st.setAppMode(st.appMode === 'lgu' ? 'engineer' : 'lgu');
-      } else if (k === '1' && st.appMode !== 'lgu') {
+      if (k === '1') {
         st.setPlacementMode(!st.placementMode);
-      } else if (k === '2' && st.appMode !== 'lgu') {
+      } else if (k === '2') {
         st.setBackhaulOpen(!st.backhaulOpen);
       } else if (k === '3') {
-        const next: ComparisonMode =
-          st.comparisonMode === 'after'
-            ? 'split'
-            : st.comparisonMode === 'split'
-            ? 'before'
-            : 'after';
-        st.setComparisonMode(next);
-      } else if (k === '4' && st.appMode !== 'lgu') {
+        st.setComparisonMode(st.comparisonMode === 'after' ? 'before' : 'after');
+      } else if (k === '4') {
         st.setMethodologyOpen(true);
-      } else if (k === 'e' && st.appMode !== 'lgu') {
+      } else if (k === 'e') {
         if (st.inspectorPanel === 'tower' && st.selectedTowerId) {
           st.flyToEyeLevelTower(st.selectedTowerId);
         } else {
@@ -96,10 +90,9 @@ export function App() {
       <FloatingHud />
       <StatusBanner />
       <SignalLegend />
-      <LeftPanel />
       <BarangayScorecard />
-      <StoryBar />
       <Suspense fallback={null}>
+        {inspectorPanel !== 'none' && <LeftPanel />}
         {backhaulOpen && <BackhaulDrawer />}
         {methodologyOpen && <MethodologyDialog />}
         {exportOpen && <ExportPanel />}

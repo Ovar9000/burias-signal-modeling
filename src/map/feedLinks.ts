@@ -1,8 +1,25 @@
-import * as THREE from 'three';
+import {
+  AdditiveBlending,
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  CylinderGeometry,
+  DoubleSide,
+  Float32BufferAttribute,
+  Group,
+  LinearSRGBColorSpace,
+  MathUtils,
+  Mesh,
+  MeshBasicMaterial,
+  MeshPhongMaterial,
+  ShaderMaterial,
+  Vector2,
+  Vector3,
+} from 'three';
 import { FEED_DISH } from '../data/presets';
 import type { FeedHop, FeedNetwork, FeedNode } from '../types/rf';
 
-type ToLocal = (lng: number, lat: number, altM: number) => THREE.Vector3;
+type ToLocal = (lng: number, lat: number, altM: number) => Vector3;
 
 export interface FeedLinkOptions {
   exaggeration: number;
@@ -98,9 +115,9 @@ const COLORS = { clear: 0x58dcf2, marginal: 0xf0be56, blocked: 0xf2616b, head: 0
  * that stops short is blocked by the hill it stops at.
  */
 export class FeedLinks {
-  readonly group = new THREE.Group();
+  readonly group = new Group();
   private time = { value: 0 };
-  private resolution = { value: new THREE.Vector2(1280, 800) };
+  private resolution = { value: new Vector2(1280, 800) };
   private toLocal: ToLocal;
 
   constructor(toLocal: ToLocal) {
@@ -129,23 +146,23 @@ export class FeedLinks {
   }
 
   /** Beam path in local metres: true clearance over the terrain, easing onto the drawn dishes. */
-  private beamPoints(h: FeedHop, exag: number): THREE.Vector3[] {
+  private beamPoints(h: FeedHop, exag: number): Vector3[] {
     const s = h.analysis.samples;
     const n = Math.min(s.length, 97);
     const liftFrom = drawnDishHeightM(h.from, exag) - h.from.dishHeightAglM * exag;
     const liftTo = drawnDishHeightM(h.to, exag) - h.to.dishHeightAglM * exag;
-    const out: THREE.Vector3[] = [];
+    const out: Vector3[] = [];
     for (let i = 0; i < n; i++) {
       const f = i / (n - 1);
       const p = s[Math.round(f * (s.length - 1))];
       const lift =
-        liftFrom * (1 - THREE.MathUtils.smoothstep(f, 0, 0.3)) + liftTo * THREE.MathUtils.smoothstep(f, 0.7, 1);
+        liftFrom * (1 - MathUtils.smoothstep(f, 0, 0.3)) + liftTo * MathUtils.smoothstep(f, 0.7, 1);
       out.push(this.toLocal(p.lng, p.lat, (p.losHeightM - p.earthBulgeM) * exag + lift));
     }
     return out;
   }
 
-  private addBeam(h: FeedHop, pts: THREE.Vector3[], focused: boolean): void {
+  private addBeam(h: FeedHop, pts: Vector3[], focused: boolean): void {
     const n = pts.length;
     const position = new Float32Array(n * 6);
     const along = new Float32Array(n * 6);
@@ -153,7 +170,7 @@ export class FeedLinks {
     const dist = new Float32Array(n * 2);
     const index: number[] = [];
     let travelled = 0;
-    const dir = new THREE.Vector3();
+    const dir = new Vector3();
     for (let i = 0; i < n; i++) {
       if (i > 0) travelled += pts[i].distanceTo(pts[i - 1]);
       dir.subVectors(pts[Math.min(n - 1, i + 1)], pts[Math.max(0, i - 1)]).normalize();
@@ -167,33 +184,33 @@ export class FeedLinks {
       if (i < n - 1) index.push(i * 2, i * 2 + 1, i * 2 + 3, i * 2, i * 2 + 3, i * 2 + 2);
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
-    geo.setAttribute('aAlong', new THREE.BufferAttribute(along, 3));
-    geo.setAttribute('aSide', new THREE.BufferAttribute(side, 1));
-    geo.setAttribute('aDist', new THREE.BufferAttribute(dist, 1));
+    const geo = new BufferGeometry();
+    geo.setAttribute('position', new BufferAttribute(position, 3));
+    geo.setAttribute('aAlong', new BufferAttribute(along, 3));
+    geo.setAttribute('aSide', new BufferAttribute(side, 1));
+    geo.setAttribute('aDist', new BufferAttribute(dist, 1));
     geo.setIndex(index);
 
     const a = h.analysis;
     const strength = (h.assumed ? 0.62 : 1) * (focused ? 1 : 0.3);
     const makeMaterial = (opacity: number, depthTest: boolean) =>
-      new THREE.ShaderMaterial({
+      new ShaderMaterial({
         vertexShader: BEAM_VERT,
         fragmentShader: BEAM_FRAG,
         transparent: true,
         depthWrite: false,
         depthTest,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
+        side: DoubleSide,
+        blending: AdditiveBlending,
         uniforms: {
           uTime: this.time,
           uResolution: this.resolution,
           uWidthPx: { value: h.assumed ? 11 : 15 },
-          uColor: { value: new THREE.Color().setHex(COLORS[a.status], THREE.LinearSRGBColorSpace) },
-          uHead: { value: new THREE.Color().setHex(COLORS.head, THREE.LinearSRGBColorSpace) },
+          uColor: { value: new Color().setHex(COLORS[a.status], LinearSRGBColorSpace) },
+          uHead: { value: new Color().setHex(COLORS.head, LinearSRGBColorSpace) },
           uOpacity: { value: opacity },
           uLength: { value: travelled },
-          uSpacing: { value: THREE.MathUtils.clamp(travelled / 4, 900, 7000) },
+          uSpacing: { value: MathUtils.clamp(travelled / 4, 900, 7000) },
           uDotted: { value: h.assumed ? 1 : 0 },
           uStopAt: {
             value: a.status === 'blocked' ? (a.worstObstructionKm / a.distanceKm) * travelled : 0,
@@ -202,8 +219,8 @@ export class FeedLinks {
       });
 
     // Full strength where in view, plus a faint trace where a hill is in front of it
-    const visible = new THREE.Mesh(geo, makeMaterial(strength, true));
-    const trace = new THREE.Mesh(geo, makeMaterial(strength * 0.2, false));
+    const visible = new Mesh(geo, makeMaterial(strength, true));
+    const trace = new Mesh(geo, makeMaterial(strength * 0.2, false));
     for (const m of [trace, visible]) {
       m.frustumCulled = false;
       m.renderOrder = 10;
@@ -212,72 +229,72 @@ export class FeedLinks {
   }
 
   /** High-performance shrouded white microwave drum dish aimed along the beam. */
-  private addDish(at: THREE.Vector3, toward: THREE.Vector3): void {
-    const aim = new THREE.Vector3().subVectors(toward, at).normalize();
-    const dish = new THREE.Group();
+  private addDish(at: Vector3, toward: Vector3): void {
+    const aim = new Vector3().subVectors(toward, at).normalize();
+    const dish = new Group();
     const r = 8.4;
     const depth = r * 0.72;
 
-    const shroudMat = new THREE.MeshStandardMaterial({
+    const shroudMat = new MeshPhongMaterial({
       color: 0xeaf0f5,
-      metalness: 0.25,
-      roughness: 0.42,
+      specular: 0x8294a6,
+      shininess: 52,
     });
-    const radomeMat = new THREE.MeshStandardMaterial({
+    const radomeMat = new MeshPhongMaterial({
       color: 0xf7f9fc,
-      metalness: 0.1,
-      roughness: 0.34,
+      specular: 0x6c7a88,
+      shininess: 48,
     });
-    const gasketMat = new THREE.MeshStandardMaterial({
+    const gasketMat = new MeshPhongMaterial({
       color: 0x334155,
-      metalness: 0.55,
-      roughness: 0.46,
+      specular: 0x5c6e80,
+      shininess: 42,
     });
 
     // Cylindrical shroud drum
-    const shroud = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.98, depth, 20), shroudMat);
+    const shroud = new Mesh(new CylinderGeometry(r, r * 0.98, depth, 20), shroudMat);
     // Tapered rear reflector cone
-    const rear = new THREE.Mesh(
-      new THREE.CylinderGeometry(r * 0.94, r * 0.38, depth * 0.52, 16),
+    const rear = new Mesh(
+      new CylinderGeometry(r * 0.94, r * 0.38, depth * 0.52, 16),
       shroudMat
     );
     rear.position.y = -depth * 0.68;
     // Weatherproof dark rim collar
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.03, r * 1.03, depth * 0.09, 20), gasketMat);
+    const rim = new Mesh(new CylinderGeometry(r * 1.03, r * 1.03, depth * 0.09, 20), gasketMat);
     rim.position.y = depth * 0.49;
     // Convex matte radome cover
-    const cover = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.86, r * 0.98, depth * 0.15, 20), radomeMat);
+    const cover = new Mesh(new CylinderGeometry(r * 0.86, r * 0.98, depth * 0.15, 20), radomeMat);
     cover.position.y = depth * 0.55;
     // Rear steel standoff arm connecting back into the mast
-    const mountArm = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 10, 6), gasketMat);
+    const mountArm = new Mesh(new CylinderGeometry(1.0, 1.0, 10, 6), gasketMat);
     mountArm.position.y = -depth * 1.05;
 
     dish.add(shroud, rear, rim, cover, mountArm);
     dish.position.copy(at).addScaledVector(aim, 10.5);
-    dish.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), aim);
+    dish.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), aim);
     this.group.add(dish);
   }
 
   /** The space around the beam that has to stay open, colored by how much of it is. */
-  private addClearSpaceTube(h: FeedHop, pts: THREE.Vector3[], opts: FeedLinkOptions): void {
+  private addClearSpaceTube(h: FeedHop, pts: Vector3[], opts: FeedLinkOptions): void {
     const samples = h.analysis.samples;
     const sides = 18;
     const position: number[] = [];
     const color: number[] = [];
     const index: number[] = [];
     const tint = {
-      clear: new THREE.Color(COLORS.clear),
-      marginal: new THREE.Color(COLORS.marginal),
-      blocked: new THREE.Color(COLORS.blocked),
+      clear: new Color(COLORS.clear),
+      marginal: new Color(COLORS.marginal),
+      blocked: new Color(COLORS.blocked),
     };
-    const up = new THREE.Vector3(0, 0, 1);
+    const up = new Vector3(0, 0, 1);
     for (let i = 0; i < pts.length; i++) {
       const s = samples[Math.round((i / (pts.length - 1)) * (samples.length - 1))];
-      const dir = new THREE.Vector3()
+      const dir = new Vector3()
         .subVectors(pts[Math.min(pts.length - 1, i + 1)], pts[Math.max(0, i - 1)])
         .normalize();
-      const right = new THREE.Vector3().crossVectors(dir, up).normalize();
-      const over = new THREE.Vector3().crossVectors(right, dir);
+      const right = new Vector3().crossVectors(dir, up).normalize();
+      const over = new Vector3().crossVectors(right, dir);
       const radius = s.fresnelRadiusM * opts.exaggeration * 2.4;
       const c = s.clearanceRatio >= 0.6 ? tint.clear : s.clearanceRatio >= 0 ? tint.marginal : tint.blocked;
       for (let j = 0; j < sides; j++) {
@@ -293,17 +310,17 @@ export class FeedLinks {
         index.push(a, b, b + sides, a, b + sides, a + sides);
       }
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+    const geo = new BufferGeometry();
+    geo.setAttribute('position', new Float32BufferAttribute(position, 3));
+    geo.setAttribute('color', new Float32BufferAttribute(color, 3));
     geo.setIndex(index);
-    const tube = new THREE.Mesh(
+    const tube = new Mesh(
       geo,
-      new THREE.MeshBasicMaterial({
+      new MeshBasicMaterial({
         vertexColors: true,
         transparent: true,
         opacity: 0.13,
-        side: THREE.DoubleSide,
+        side: DoubleSide,
         depthWrite: false,
       })
     );

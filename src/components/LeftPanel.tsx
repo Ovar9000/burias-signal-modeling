@@ -45,7 +45,6 @@ export function LeftPanel() {
   const setShowFeedLinks = useSimStore((s) => s.setShowFeedLinks);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const appMode = useSimStore((s) => s.appMode);
   const inspectorPanel = useSimStore((s) => s.inspectorPanel);
   const proposedTowers = useSimStore((s) => s.proposedTowers);
   const selectedTowerId = useSimStore((s) => s.selectedTowerId);
@@ -77,7 +76,7 @@ export function LeftPanel() {
   const basemapStyle = useSimStore((s) => s.basemapStyle);
   const setBasemapStyle = useSimStore((s) => s.setBasemapStyle);
 
-  if (appMode === 'lgu' || inspectorPanel === 'none') return null;
+  if (inspectorPanel === 'none') return null;
 
   const selectedTower =
     proposedTowers.find((t) => t.id === selectedTowerId) ?? proposedTowers[0] ?? null;

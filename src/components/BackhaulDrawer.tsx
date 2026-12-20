@@ -15,7 +15,7 @@ const NODE_ROLE = { source: 'Mainland', existing: 'On air today', tower: 'New to
 /** "Signal source" drawer: the path that brings the network to each tower, and what is in its way. */
 export function BackhaulDrawer() {
   const [view, setView] = useState<'path' | 'options'>('path');
-  const open = useSimStore((s) => s.backhaulOpen && s.appMode !== 'lgu');
+  const open = useSimStore((s) => s.backhaulOpen);
   const network = useSimStore((s) => s.feedNetwork);
   const settings = useSimStore((s) => s.feedSettings);
   const towers = useSimStore((s) => s.proposedTowers);

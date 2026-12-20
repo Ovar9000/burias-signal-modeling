@@ -210,13 +210,33 @@ function decodeBdemInWorker(url: string): Promise<DemGrid | null> {
 export function loadPrebakedDem(url: string): Promise<DemGrid | null> {
   const existing = prebakedCache.get(url);
   if (existing) return existing;
+
+  // Reuse early-boot pre-decoded visual DEM or persistent worker started in index.html at t ~ 3 ms
+  const boot = (
+    globalThis as unknown as {
+      __BURIAS_BOOT__?: {
+        visualDem?: Promise<DemGrid | null>;
+        decodeBdem?: (u: string) => Promise<DemGrid | null>;
+      };
+    }
+  ).__BURIAS_BOOT__;
+
+  if (url === '/data/burias-dem-visual.bdem' && boot?.visualDem) {
+    prebakedCache.set(url, boot.visualDem);
+    return boot.visualDem;
+  }
+
   const p = (async (): Promise<DemGrid | null> => {
     try {
+      if (boot?.decodeBdem) {
+        const res = await boot.decodeBdem(url);
+        if (res) return res;
+      }
       if (typeof fetch === 'undefined' || typeof DecompressionStream === 'undefined') return null;
       // Prefer parallel off-main-thread Web Worker decoding (zero-copy Float32Array transfer)
       const workerGrid = await decodeBdemInWorker(url);
       if (workerGrid) return workerGrid;
-      const resp = await fetch(url, { mode: 'cors', credentials: 'omit' });
+      const resp = await fetch(url, { mode: 'cors', credentials: 'same-origin' });
       if (!resp.ok) return null;
       const buf = await resp.arrayBuffer();
       if (buf.byteLength < 64) return null;

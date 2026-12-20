@@ -539,6 +539,74 @@ export class GpuRfSolver {
     return run;
   }
 
+  private towerCacheKey(
+    tower: ProposedTower,
+    shared: string
+  ): string {
+    return (
+      shared +
+      JSON.stringify([
+        tower.lng,
+        tower.lat,
+        tower.heightAglM,
+        tower.bandId,
+        tower.frequencyMHz,
+        tower.txPowerDbm,
+        tower.feederLossDb,
+        tower.fadeMarginDb,
+        tower.sectors,
+      ])
+    );
+  }
+
+  private sharedCachePrefix(
+    env: RFEnvironmentConfig,
+    bounds: DemBounds,
+    resolution: number,
+    diffStepM: number,
+    diffMaxSteps: number
+  ): string {
+    const {
+      heatmapOpacity: _o,
+      terrainExaggeration: _t,
+      showContours: _c,
+      showRoads: _rd,
+      showBarangayBoundaries: _bb,
+      dramaticRelief: _r,
+      ...rf
+    } = env;
+    return JSON.stringify([rf, bounds, resolution, diffStepM, diffMaxSteps]);
+  }
+
+  /**
+   * Pre-seed the per-tower cache from a pre-baked `.brf` initial RF pack so boot renders
+   * instantaneously AND the very first tower edit/drag only solves the 1 modified tower.
+   */
+  seedTowerCache(params: {
+    dem: DemGrid;
+    env: RFEnvironmentConfig;
+    bounds: DemBounds;
+    resolution: number;
+    diffStepM: number;
+    diffMaxSteps: number;
+    entries: Array<{ tower: ProposedTower; coverage: CoverageResult }>;
+  }): void {
+    if (this.towerCacheDem !== params.dem) {
+      this.towerCache.clear();
+      this.towerCacheDem = params.dem;
+    }
+    const shared = this.sharedCachePrefix(
+      params.env,
+      params.bounds,
+      params.resolution,
+      params.diffStepM,
+      params.diffMaxSteps
+    );
+    for (const { tower, coverage } of params.entries) {
+      this.towerCache.set(this.towerCacheKey(tower, shared), coverage);
+    }
+  }
+
   /**
    * The signal of each enabled tower on its own, in order. Towers that have not changed since the
    * last call are reused, so moving one tower solves only that one.
@@ -548,35 +616,20 @@ export class GpuRfSolver {
       this.towerCache.clear();
       this.towerCacheDem = params.dem;
     }
-    const {
-      heatmapOpacity: _o,
-      terrainExaggeration: _t,
-      showContours: _c,
-      showRoads: _rd,
-      showBarangayBoundaries: _bb,
-      dramaticRelief: _r,
-      ...rf
-    } = params.env;
     const resProf = getSignalResolutionProfile(params.env.signalResolution);
     const diffStepM = params.diffStepM ?? resProf.diffStepM;
     const diffMaxSteps = params.diffMaxSteps ?? resProf.diffMaxSteps;
-    const shared = JSON.stringify([rf, params.bounds, params.resolution, diffStepM, diffMaxSteps]);
+    const shared = this.sharedCachePrefix(
+      params.env,
+      params.bounds,
+      params.resolution,
+      diffStepM,
+      diffMaxSteps
+    );
     const out: { tower: ProposedTower; coverage: CoverageResult }[] = [];
     for (const tower of params.towers) {
       if (!tower.enabled) continue;
-      const key =
-        shared +
-        JSON.stringify([
-          tower.lng,
-          tower.lat,
-          tower.heightAglM,
-          tower.bandId,
-          tower.frequencyMHz,
-          tower.txPowerDbm,
-          tower.feederLossDb,
-          tower.fadeMarginDb,
-          tower.sectors,
-        ]);
+      const key = this.towerCacheKey(tower, shared);
       let coverage = this.towerCache.get(key);
       if (!coverage) coverage = await this.solve({ ...params, towers: [tower], skipDataUrl: true });
       // Re-inserting keeps the most recently used entries at the end

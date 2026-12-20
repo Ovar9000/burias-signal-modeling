@@ -108,12 +108,6 @@ function Scorecard({ served }: { served: PopulationServed }) {
                   key={barangay.id}
                   type="button"
                   title={`Show ${barangay.name} on the map`}
-                  onMouseEnter={() => setHighlightedBarangayId(barangay.id)}
-                  onMouseLeave={() =>
-                    setHighlightedBarangayId(
-                      useSimStore.getState().highlightedBarangayId === barangay.id ? null : useSimStore.getState().highlightedBarangayId
-                    )
-                  }
                   onClick={() => {
                     setHighlightedBarangayId(barangay.id);
                     flyToCoords(barangay.lng, barangay.lat, 13.4, 68);

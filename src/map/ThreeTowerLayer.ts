@@ -1,9 +1,28 @@
 import * as maplibregl from 'maplibre-gl';
-import * as THREE from 'three';
+import {
+  BufferGeometry,
+  Camera,
+  Color,
+  DirectionalLight,
+  DoubleSide,
+  Float32BufferAttribute,
+  Group,
+  HemisphereLight,
+  Line,
+  LineBasicMaterial,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  Scene,
+  Vector3,
+  WebGLRenderer,
+} from 'three';
 import { BURIAS_CENTER } from '../rf/constants';
+import type { DemGrid } from '../rf/demLoader';
 import { transientDragState } from '../store/useSimStore';
 import type { FeedNetwork, ProposedTower, SectorAntenna } from '../types/rf';
 import { drawnMastHeightM, drawnSpireHeightM, FeedLinks, type FeedLinkOptions } from './feedLinks';
+import { OceanWaterSurface, type OceanMode } from './oceanWater';
 import {
   buildExistingPhotoLatticeTower,
   buildProposedMacroTower,
@@ -18,7 +37,7 @@ interface SceneSyncPayload {
   baselineTowers?: ProposedTower[];
   selectedTowerId: string | null;
   terrainExaggeration: number;
-  comparisonMode?: 'after' | 'before' | 'split';
+  comparisonMode?: 'after' | 'before';
   uiTheme?: 'dark' | 'light';
 }
 
@@ -35,15 +54,16 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   readonly renderingMode = '3d' as const;
 
   private map: maplibregl.Map | null = null;
-  private camera = new THREE.Camera();
-  private scene = new THREE.Scene();
-  private renderer: THREE.WebGLRenderer | null = null;
+  private camera = new Camera();
+  private scene = new Scene();
+  private renderer: WebGLRenderer | null = null;
 
-  private towerGroup = new THREE.Group();
-  private baselineGroup = new THREE.Group();
-  private lobeGroup = new THREE.Group();
-  private feedMastGroup = new THREE.Group();
+  private towerGroup = new Group();
+  private baselineGroup = new Group();
+  private lobeGroup = new Group();
+  private feedMastGroup = new Group();
   private feedLinks = new FeedLinks((lng, lat, altM) => this.lngLatAltToLocal(lng, lat, altM));
+  private oceanWater = new OceanWaterSurface((lng, lat, altM) => this.lngLatAltToLocal(lng, lat, altM));
   private lastFeed: { network: FeedNetwork; opts: FeedLinkOptions } | null = null;
 
   private pulseRings: AnimatedPulseRing[] = [];
@@ -52,8 +72,8 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   private animRafId: number | null = null;
   private lastAnimRepaintMs = 0;
   private reducedMotion = false;
-  private towerGroupsById = new Map<string, THREE.Group>();
-  private lobeGroupsByTowerId = new Map<string, THREE.Group>();
+  private towerGroupsById = new Map<string, Group>();
+  private lobeGroupsByTowerId = new Map<string, Group>();
 
   // Floating-origin Mercator anchor at Burias Island
   private originMerc = maplibregl.MercatorCoordinate.fromLngLat(
@@ -61,30 +81,31 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     0
   );
   private meterScale = this.originMerc.meterInMercatorCoordinateUnits();
-  private originMatrix = new THREE.Matrix4();
+  private originMatrix = new Matrix4();
 
   private lastPayload: SceneSyncPayload | null = null;
 
   constructor() {
     this.originMatrix
       .makeTranslation(this.originMerc.x, this.originMerc.y, this.originMerc.z ?? 0)
-      .scale(new THREE.Vector3(this.meterScale, -this.meterScale, this.meterScale));
+      .scale(new Vector3(this.meterScale, -this.meterScale, this.meterScale));
 
     if (typeof window !== 'undefined' && 'matchMedia' in window) {
       this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
 
     // Balanced 3-point outdoor daylight/twilight lighting rig so galvanized & red/white steel reads crisply
-    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x263849, 1.45);
-    const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.1);
+    const hemi = new HemisphereLight(0xeef6ff, 0x263849, 1.45);
+    const keyLight = new DirectionalLight(0xfff4e0, 2.1);
     keyLight.position.set(-1800, 1900, 2200);
-    const fillLight = new THREE.DirectionalLight(0xbcd8f0, 1.15);
+    const fillLight = new DirectionalLight(0xbcd8f0, 1.15);
     fillLight.position.set(1800, -1400, 1600);
 
     this.scene.add(
       hemi,
       keyLight,
       fillLight,
+      this.oceanWater.mesh,
       this.baselineGroup,
       this.towerGroup,
       this.lobeGroup,
@@ -95,7 +116,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
 
   onAdd(map: maplibregl.Map, gl: WebGL2RenderingContext): void {
     this.map = map;
-    this.renderer = new THREE.WebGLRenderer({
+    this.renderer = new WebGLRenderer({
       canvas: map.getCanvas(),
       context: gl,
       antialias: true,
@@ -109,8 +130,8 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     if (!this.reducedMotion) {
       const tick = (now: number) => {
         this.animRafId = window.requestAnimationFrame(tick);
-        if (document.visibilityState === 'visible' && (this.pulseRings.length > 0 || this.feedLinks.active)) {
-          // Smooth ~30 fps pulse repaint synced cleanly to display vsync (no setInterval drift)
+        if (document.visibilityState === 'visible') {
+          // Smooth ~30 fps animation repaint synced cleanly to display vsync for ocean waves, beams & pulse rings
           if (now - this.lastAnimRepaintMs >= 30) {
             this.lastAnimRepaintMs = now;
             this.map?.triggerRepaint();
@@ -121,11 +142,22 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     }
   }
 
+  setOceanCoastline(dem: DemGrid): void {
+    this.oceanWater.setCoastlineDem(dem);
+    this.map?.triggerRepaint();
+  }
+
+  setOceanMode(mode: OceanMode): void {
+    this.oceanWater.setMode(mode);
+    this.map?.triggerRepaint();
+  }
+
   onRemove(): void {
     if (this.animRafId !== null) {
       window.cancelAnimationFrame(this.animRafId);
       this.animRafId = null;
     }
+    this.oceanWater.dispose();
     this.clearGroup(this.baselineGroup);
     this.clearGroup(this.towerGroup);
     this.clearGroup(this.lobeGroup);
@@ -163,20 +195,20 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
-  private lngLatAltToLocal(lng: number, lat: number, altM: number): THREE.Vector3 {
+  private lngLatAltToLocal(lng: number, lat: number, altM: number): Vector3 {
     const mc = maplibregl.MercatorCoordinate.fromLngLat([lng, lat], altM);
     const x = (mc.x - this.originMerc.x) / this.meterScale;
     const y = -(mc.y - this.originMerc.y) / this.meterScale; // North = +Y
     const z = ((mc.z ?? 0) - (this.originMerc.z ?? 0)) / this.meterScale; // Up = +Z
-    return new THREE.Vector3(x, y, z);
+    return new Vector3(x, y, z);
   }
 
-  private clearGroup(group: THREE.Group): void {
+  private clearGroup(group: Group): void {
     while (group.children.length > 0) {
       const obj = group.children[0];
       group.remove(obj);
       obj.traverse((child) => {
-        const mesh = child as THREE.Mesh;
+        const mesh = child as Mesh;
         if (mesh.geometry) {
           mesh.geometry.dispose();
         }
@@ -259,7 +291,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
           : isLight
           ? '#0284c7'
           : '#38d9f5';
-        const towerLobeGrp = new THREE.Group();
+        const towerLobeGrp = new Group();
         towerLobeGrp.position.copy(basePos);
         for (const sec of tower.sectors) {
           if (!sec.enabled) continue;
@@ -304,7 +336,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   private buildHolographicSectorLobe(
     lobeColorHex: string,
     sector: SectorAntenna,
-    parentGroup: THREE.Group,
+    parentGroup: Group,
     mastH: number,
     isSelected: boolean
   ): void {
@@ -321,7 +353,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     const azRad = (sector.azimuthDeg * Math.PI) / 180;
     const tiltRad = ((sector.mechanicalTiltDeg + sector.electricalTiltDeg) * Math.PI) / 180;
 
-    const samplePoint = (tu: number, tv: number): THREE.Vector3 => {
+    const samplePoint = (tu: number, tv: number): Vector3 => {
       const thetaLocal = (tv - 0.5) * Math.min(vRad * 2.1, Math.PI * 0.65);
       const gainV = Math.cos((thetaLocal / (vRad * 1.12)) * (Math.PI / 2));
       const gV = Math.max(0.04, gainV * gainV);
@@ -340,7 +372,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       const worldAz = azRad + phiLocal;
       const elevAng = -tiltRad + thetaLocal;
       const horiz = r * Math.cos(elevAng);
-      return new THREE.Vector3(
+      return new Vector3(
         Math.sin(worldAz) * horiz,
         Math.cos(worldAz) * horiz,
         r * Math.sin(elevAng)
@@ -366,71 +398,69 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       }
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const geo = new BufferGeometry();
+    geo.setAttribute('position', new Float32BufferAttribute(positions, 3));
     geo.setIndex(indices);
     geo.computeVertexNormals();
 
-    const origin = new THREE.Vector3(0, 0, mastH - 12);
-    const color = new THREE.Color(lobeColorHex);
+    const origin = new Vector3(0, 0, mastH - 12);
+    const color = new Color(lobeColorHex);
 
     // Smooth translucent holographic shell (no ugly triangle wireframe clutter!)
-    const shellMat = new THREE.MeshBasicMaterial({
+    const shellMat = new MeshBasicMaterial({
       color,
       transparent: true,
       opacity: isSelected ? 0.14 : 0.09,
-      side: THREE.DoubleSide,
+      side: DoubleSide,
       depthWrite: false,
     });
-    const mesh = new THREE.Mesh(geo, shellMat);
+    const mesh = new Mesh(geo, shellMat);
     mesh.position.copy(origin);
     parentGroup.add(mesh);
 
     // Clean architectural meridian contour arcs along the horizontal equator & main ridge
-    const arcMat = new THREE.LineBasicMaterial({
+    const arcMat = new LineBasicMaterial({
       color,
       transparent: true,
       opacity: isSelected ? 0.55 : 0.34,
     });
-    const eqPts: THREE.Vector3[] = [];
+    const eqPts: Vector3[] = [];
     for (let iu = 0; iu <= uSegs; iu++) {
       eqPts.push(samplePoint(iu / uSegs, 0.5).add(origin));
     }
-    parentGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(eqPts), arcMat));
+    parentGroup.add(new Line(new BufferGeometry().setFromPoints(eqPts), arcMat));
 
     if (!isOmni) {
       // Crisp boresight laser vector line from phased-array face to lobe apex
       const apex = samplePoint(0.5, 0.5).add(origin);
-      const boreMat = new THREE.LineBasicMaterial({
+      const boreMat = new LineBasicMaterial({
         color,
         transparent: true,
         opacity: isSelected ? 0.82 : 0.52,
       });
       parentGroup.add(
-        new THREE.Line(new THREE.BufferGeometry().setFromPoints([origin, apex]), boreMat)
+        new Line(new BufferGeometry().setFromPoints([origin, apex]), boreMat)
       );
 
       // Vertical meridian rib along boresight
-      const vertPts: THREE.Vector3[] = [];
+      const vertPts: Vector3[] = [];
       for (let iv = 0; iv <= vSegs; iv++) {
         vertPts.push(samplePoint(0.5, iv / vSegs).add(origin));
       }
-      parentGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(vertPts), arcMat));
+      parentGroup.add(new Line(new BufferGeometry().setFromPoints(vertPts), arcMat));
     }
   }
 
   render(gl: WebGL2RenderingContext, options: maplibregl.CustomRenderMethodInput): void {
     if (!this.renderer || !options.defaultProjectionData?.mainMatrix) return;
 
-    this.feedLinks.tick(
-      this.reducedMotion ? 0 : performance.now() * 0.001,
-      gl.drawingBufferWidth,
-      gl.drawingBufferHeight
-    );
+    const animSec = this.reducedMotion ? 0 : performance.now() * 0.001;
+    this.oceanWater.tick(animSec);
+    this.feedLinks.tick(animSec, gl.drawingBufferWidth, gl.drawingBufferHeight);
 
-    // Subtle real-time futuristic telemetry animations
+    // Subtle real-time telemetry animations
     if (!this.reducedMotion) {
-      const t = performance.now() * 0.001;
+      const t = animSec;
       for (const p of this.pulseRings) {
         const cycle = (t * 0.36 + p.phase) % 1;
         const scale = p.baseRadius * (0.85 + cycle * 2.15);
@@ -445,7 +475,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       }
     }
 
-    const mapMatrix = new THREE.Matrix4().fromArray(
+    const mapMatrix = new Matrix4().fromArray(
       options.defaultProjectionData.mainMatrix as unknown as number[]
     );
     this.camera.projectionMatrix = mapMatrix.multiply(this.originMatrix);

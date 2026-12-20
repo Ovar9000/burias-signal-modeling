@@ -16,8 +16,6 @@ export function StatusBanner() {
     ? 'Click on the island to place the new tower. Press Esc to cancel.'
     : comparisonMode === 'before'
     ? 'Showing predicted signal today, from existing towers only.'
-    : comparisonMode === 'split'
-    ? `Left of the line: today. Right of the line: with ${towers}.`
     : `Showing predicted signal with ${towers} added.`;
 
   return (

@@ -10,7 +10,6 @@ export type RainConditionId = 'clear' | 'shower' | 'monsoon' | 'typhoon';
 export type FoliagePresetId = 'open-shore' | 'mixed-island' | 'dense-coconut';
 export type CombineMode = 'max-rsrp' | 'sum-mw';
 export type SignalResolutionPreset = 'standard' | 'high' | 'ultra';
-export type AppMode = 'engineer' | 'lgu';
 
 export interface RFBandPreset {
   id: string;

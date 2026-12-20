@@ -5,6 +5,8 @@ import { BURIAS_BARANGAYS } from '../src/data/barangays';
 import { createStandardSiteSectors, STANDARD_SITE } from '../src/data/presets';
 import { DEFAULT_K_FACTOR } from '../src/rf/constants';
 import { decodeBdemBuffer, sampleDemElevation, type DemGrid } from '../src/rf/demLoader';
+import { decodeBrfBuffer } from '../src/rf/initialRfLoader';
+import { coverageSummary } from '../src/ui/coverageSummary';
 import {
   combineCoverageResults,
   getSignalResolutionProfile,
@@ -233,5 +235,28 @@ describe('Pre-baked DEM Binaries, Contours & Incremental RF Solver Parity', () =
     expect(classes.has('collector')).toBe(true);
     expect(classes.has('local')).toBe(true);
     expect(classes.has('track')).toBe(true);
+  });
+
+  it('decodes pre-baked BRF2 initial RF snapshot quickly with exact 7% -> 10% scorecard parity', async () => {
+    const raw = fs.readFileSync(path.join(DATA_DIR, 'burias-initial-rf.brf'));
+    const t0 = performance.now();
+    const snap = await decodeBrfBuffer(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+    const decodeMs = performance.now() - t0;
+
+    expect(snap.width).toBe(1024);
+    expect(snap.height).toBe(1024);
+    expect(snap.beforeGrid.length).toBe(1024 * 1024);
+    expect(snap.afterGrid.length).toBe(1024 * 1024);
+    expect(decodeMs).toBeLessThan(150);
+
+    let maxAfter = -Infinity;
+    for (let i = 0; i < snap.afterGrid.length; i++) {
+      if (snap.afterGrid[i] > maxAfter) maxAfter = snap.afterGrid[i];
+    }
+    expect(maxAfter).toBeGreaterThan(-75);
+
+    const summary = coverageSummary(snap.served);
+    expect(summary.before).toBe(7);
+    expect(summary.after).toBe(10);
   });
 });

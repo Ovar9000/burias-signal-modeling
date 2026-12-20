@@ -351,7 +351,7 @@ async function measureInteractionsAndVisuals(cdp, outDir) {
   }
   results.interactions.themeToggleMs = summarize(themeLatencies);
 
-  // Interaction 2: Comparison mode -> Before ("Today") & Split ("Side by side")
+  // Interaction 2: Comparison mode -> Before ("Today") & back to "With new towers"
   const tBefore = await cdp.eval(`(() => {
     const s = performance.now();
     const btns = Array.from(document.querySelectorAll('button'));
@@ -367,22 +367,6 @@ async function measureInteractionsAndVisuals(cdp, outDir) {
     const p3 = path.join(outDir, 'view_03_before_today.png');
     await captureScreenshot(cdp, p3);
     results.screenshots.beforeToday = p3;
-  }
-
-  const tSplit = await cdp.eval(`(() => {
-    const s = performance.now();
-    const btns = Array.from(document.querySelectorAll('button'));
-    const b = btns.find(x => x.textContent?.trim() === 'Side by side');
-    b && b.click();
-    return s;
-  })()`, false);
-  await cdp.eval(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
-  const splitSwitchMs = await cdp.eval(`performance.now() - ${tSplit}`, false);
-  await new Promise((r) => setTimeout(r, 350));
-  if (!SKIP_VISUALS) {
-    const p4 = path.join(outDir, 'view_04_split_mode.png');
-    await captureScreenshot(cdp, p4);
-    results.screenshots.splitMode = p4;
   }
 
   // Switch back to "With new towers"
@@ -411,7 +395,6 @@ async function measureInteractionsAndVisuals(cdp, outDir) {
   }
 
   results.interactions.beforeSwitchMs = Math.round(beforeSwitchMs * 10) / 10;
-  results.interactions.splitSwitchMs = Math.round(splitSwitchMs * 10) / 10;
   results.interactions.backhaulOpenMs = Math.round(backhaulOpenMs * 10) / 10;
 
   return results;

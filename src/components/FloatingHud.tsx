@@ -12,9 +12,8 @@ import {
 import { useSimStore } from '../store/useSimStore';
 import { SegmentedControl } from './ui/Controls';
 
-/** Top bar (modes and tools) and bottom bar (what to show and where to look). */
+/** Top bar (tools) and bottom bar (Today vs. New towers and where to look). */
 export function FloatingHud() {
-  const appMode = useSimStore((s) => s.appMode);
   const uiTheme = useSimStore((s) => s.uiTheme);
   const inspectorPanel = useSimStore((s) => s.inspectorPanel);
   const placementMode = useSimStore((s) => s.placementMode);
@@ -24,7 +23,6 @@ export function FloatingHud() {
   const activeCameraPresetId = useSimStore((s) => s.activeCameraPresetId);
   const towerCount = useSimStore((s) => s.proposedTowers.length);
 
-  const setAppMode = useSimStore((s) => s.setAppMode);
   const toggleUiTheme = useSimStore((s) => s.toggleUiTheme);
   const setInspectorPanel = useSimStore((s) => s.setInspectorPanel);
   const setPlacementMode = useSimStore((s) => s.setPlacementMode);
@@ -35,28 +33,15 @@ export function FloatingHud() {
   const flyToNextEyeLevel = useSimStore((s) => s.flyToNextEyeLevel);
   const setExportOpen = useSimStore((s) => s.setExportOpen);
 
-  const isPresent = appMode === 'lgu';
-
   return (
     <>
-      {/* Modes and tools */}
+      {/* Brand & primary tools */}
       <header className="no-print pointer-events-none fixed top-3.5 left-4 right-4 z-30 flex items-center justify-between gap-3 max-[700px]:flex-wrap max-[700px]:gap-2">
-        <div className="pointer-events-auto instrument-surface pl-3.5 pr-1.5 py-1.5 flex items-center gap-3 shrink-0">
+        <div className="pointer-events-auto instrument-surface pl-3.5 pr-1.5 py-1.5 flex items-center gap-2.5 shrink-0">
           <div className="flex items-center gap-2.5">
             <SpireMark />
             <span className="chart-title text-[15.5px] font-semibold whitespace-nowrap">Burias signal atlas</span>
           </div>
-
-          <SegmentedControl
-            ariaLabel="Edit or present"
-            size="xs"
-            value={isPresent ? 'present' : 'plan'}
-            onChange={(v) => setAppMode(v === 'present' ? 'lgu' : 'engineer')}
-            options={[
-              { value: 'plan', label: 'Edit' },
-              { value: 'present', label: 'Present' },
-            ]}
-          />
 
           <button
             type="button"
@@ -71,40 +56,36 @@ export function FloatingHud() {
 
         <nav aria-label="Main actions" className="pointer-events-auto shrink-0">
           <div className="instrument-surface p-1.5 flex items-center gap-1">
-            {!isPresent && (
-              <>
-                <CommandButton
-                  icon={<RadioTower className="w-3.5 h-3.5" />}
-                  label={`Towers (${towerCount})`}
-                  title="Open tower settings to edit height, design, band, and antennas"
-                  active={inspectorPanel === 'tower'}
-                  onClick={() => setInspectorPanel(inspectorPanel === 'tower' ? 'none' : 'tower')}
-                />
-                <CommandButton
-                  icon={<Plus className="w-3.5 h-3.5" />}
-                  label="Add tower"
-                  title="Add a new tower, then click on the map to place it (shortcut: 1)"
-                  active={placementMode}
-                  primary
-                  onClick={() => setPlacementMode(!placementMode)}
-                />
-                <CommandButton
-                  icon={<Waypoints className="w-3.5 h-3.5" />}
-                  label="Signal source"
-                  title="See where each tower gets its signal from (shortcut: 2)"
-                  active={backhaulOpen}
-                  onClick={() => setBackhaulOpen(!backhaulOpen)}
-                />
-                <CommandButton
-                  icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
-                  label="Map settings"
-                  title="Weather, map style, contours and existing towers"
-                  active={inspectorPanel === 'layers'}
-                  onClick={() => setInspectorPanel(inspectorPanel === 'layers' ? 'none' : 'layers')}
-                />
-                <div className="h-4 w-px bg-[var(--glass-border-strong)] mx-0.5" />
-              </>
-            )}
+            <CommandButton
+              icon={<RadioTower className="w-3.5 h-3.5" />}
+              label={`Towers (${towerCount})`}
+              title="Open tower settings to edit height, design, band, and antennas"
+              active={inspectorPanel === 'tower'}
+              onClick={() => setInspectorPanel(inspectorPanel === 'tower' ? 'none' : 'tower')}
+            />
+            <CommandButton
+              icon={<Plus className="w-3.5 h-3.5" />}
+              label="Add tower"
+              title="Add a new tower, then click on the map to place it (shortcut: 1)"
+              active={placementMode}
+              primary
+              onClick={() => setPlacementMode(!placementMode)}
+            />
+            <CommandButton
+              icon={<Waypoints className="w-3.5 h-3.5" />}
+              label="Signal source"
+              title="See where each tower gets its signal from (shortcut: 2)"
+              active={backhaulOpen}
+              onClick={() => setBackhaulOpen(!backhaulOpen)}
+            />
+            <CommandButton
+              icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
+              label="Map settings"
+              title="Weather, map style, boundaries, roads and existing towers"
+              active={inspectorPanel === 'layers'}
+              onClick={() => setInspectorPanel(inspectorPanel === 'layers' ? 'none' : 'layers')}
+            />
+            <div className="h-4 w-px bg-[var(--glass-border-strong)] mx-0.5" />
             <CommandButton
               icon={<CircleHelp className="w-3.5 h-3.5" />}
               label="Help"
@@ -135,41 +116,38 @@ export function FloatingHud() {
             options={[
               { value: 'before', label: 'Today' },
               { value: 'after', label: 'With new towers' },
-              { value: 'split', label: 'Side by side' },
             ]}
           />
-          {!isPresent && (
-            <div className="flex items-center gap-0.5 pl-2 max-sm:hidden border-l border-[var(--glass-border-strong)]">
-              {[
-                { id: 'eye-level', label: 'Eye-level', title: 'Stand on the ridge. Press again for the town towers (shortcut: E)' },
-                { id: 'san-pascual', label: 'San Pascual', title: 'Move the view: San Pascual' },
-                { id: 'burias-claveria', label: 'Whole island', title: 'Move the view: Whole island' },
-                { id: 'regional-300km', label: 'Region', title: 'Move the view: Region' },
-              ].map((v) => {
-                const isEyeLevel = v.id === 'eye-level';
-                const isActive = isEyeLevel
-                  ? activeCameraPresetId.startsWith('eye-level')
-                  : activeCameraPresetId === v.id;
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    aria-pressed={isActive}
-                    title={v.title}
-                    onClick={() => (isEyeLevel ? flyToNextEyeLevel() : flyToPreset(v.id))}
-                    className={`px-2.5 py-1.5 rounded-[7px] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer spatial-transition whitespace-nowrap ${
-                      isActive
-                        ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] shadow-[var(--seg-active-shadow)]'
-                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)]'
-                    }`}
-                  >
-                    {isEyeLevel && <Eye className="w-3.5 h-3.5 text-[var(--accent-brass)]" />}
-                    {v.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <div className="flex items-center gap-0.5 pl-2 max-sm:hidden border-l border-[var(--glass-border-strong)]">
+            {[
+              { id: 'eye-level', label: 'Eye-level', title: 'Stand on the ridge. Press again for the town towers (shortcut: E)' },
+              { id: 'san-pascual', label: 'San Pascual', title: 'Move the view: San Pascual' },
+              { id: 'burias-claveria', label: 'Whole island', title: 'Move the view: Whole island' },
+              { id: 'regional-300km', label: 'Region', title: 'Move the view: Region' },
+            ].map((v) => {
+              const isEyeLevel = v.id === 'eye-level';
+              const isActive = isEyeLevel
+                ? activeCameraPresetId.startsWith('eye-level')
+                : activeCameraPresetId === v.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  aria-pressed={isActive}
+                  title={v.title}
+                  onClick={() => (isEyeLevel ? flyToNextEyeLevel() : flyToPreset(v.id))}
+                  className={`px-2.5 py-1.5 rounded-[7px] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer spatial-transition whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[var(--seg-active-bg)] text-[var(--ink-primary)] shadow-[var(--seg-active-shadow)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)]'
+                  }`}
+                >
+                  {isEyeLevel && <Eye className="w-3.5 h-3.5 text-[var(--accent-brass)]" />}
+                  {v.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     </>
