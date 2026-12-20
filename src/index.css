@@ -474,18 +474,32 @@ dialog.rf-modal::backdrop {
 .maplibregl-ctrl-scale {
   background: none !important;
   color: #fff !important;
-  border: solid rgba(255, 255, 255, 0.75) !important;
+  border: solid rgba(255, 255, 255, 0.78) !important;
   border-width: 0 1.5px 1.5px !important;
   font-family: inherit !important;
   font-size: 11px !important;
   line-height: 1.5 !important;
   text-align: center;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  margin: 0 !important;
+}
+
+[data-theme="light"] .maplibregl-ctrl-scale {
+  color: #0e2433 !important;
+  border-color: rgba(14, 36, 51, 0.78) !important;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85);
 }
 
 .maplibregl-ctrl-bottom-right {
   right: 16px !important;
   bottom: 16px !important;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.maplibregl-ctrl-bottom-right .maplibregl-ctrl {
+  margin: 0 !important;
 }
 
 .maplibregl-ctrl-attrib.maplibregl-compact {

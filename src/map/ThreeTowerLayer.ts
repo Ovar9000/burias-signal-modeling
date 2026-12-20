@@ -55,6 +55,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
 
   private map: maplibregl.Map | null = null;
   private camera = new Camera();
+  private invProj = new Matrix4();
   private scene = new Scene();
   private renderer: WebGLRenderer | null = null;
 
@@ -131,8 +132,8 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       const tick = (now: number) => {
         this.animRafId = window.requestAnimationFrame(tick);
         if (document.visibilityState === 'visible') {
-          // Smooth ~30 fps animation repaint synced cleanly to display vsync for ocean waves, beams & pulse rings
-          if (now - this.lastAnimRepaintMs >= 30) {
+          // Silky ~40 fps vsync-aligned repaint for ocean swells, glints, beams & pulse rings
+          if (now - this.lastAnimRepaintMs >= 24) {
             this.lastAnimRepaintMs = now;
             this.map?.triggerRepaint();
           }
@@ -454,6 +455,18 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   render(gl: WebGL2RenderingContext, options: maplibregl.CustomRenderMethodInput): void {
     if (!this.renderer || !options.defaultProjectionData?.mainMatrix) return;
 
+    const mapMatrix = new Matrix4().fromArray(
+      options.defaultProjectionData.mainMatrix as unknown as number[]
+    );
+    this.camera.projectionMatrix = mapMatrix.multiply(this.originMatrix);
+
+    // Extract exact 3D camera eye position in local meters from P^-1 * (0, 0, 1, 0)^T (zero allocations)
+    const inv = this.invProj.copy(this.camera.projectionMatrix).invert().elements;
+    if (Math.abs(inv[11]) > 1e-9) {
+      const iw = 1 / inv[11];
+      this.oceanWater.setCameraPos(inv[8] * iw, inv[9] * iw, Math.max(25, inv[10] * iw));
+    }
+
     const animSec = this.reducedMotion ? 0 : performance.now() * 0.001;
     this.oceanWater.tick(animSec);
     this.feedLinks.tick(animSec, gl.drawingBufferWidth, gl.drawingBufferHeight);
@@ -474,11 +487,6 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
         b.mat.opacity = b.baseOpacity * (0.72 + 0.28 * Math.sin(t * 2.8 + b.phase));
       }
     }
-
-    const mapMatrix = new Matrix4().fromArray(
-      options.defaultProjectionData.mainMatrix as unknown as number[]
-    );
-    this.camera.projectionMatrix = mapMatrix.multiply(this.originMatrix);
 
     this.renderer.resetState();
     gl.enable(gl.DEPTH_TEST);

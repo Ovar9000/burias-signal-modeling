@@ -24,50 +24,73 @@ const OCEAN_FRAG = `
 precision highp float;
 
 uniform float uTime;
-uniform int uMode;            // 0 = dark terrain, 1 = light terrain, 2 = night chart
-uniform sampler2D uCoastTex;  // R = land mask [0..1], G = shore proximity [0..1]
+uniform int uMode;            // 0 = dark maritime, 1 = light daylight, 2 = night chart
+uniform vec3 uCamLocal;       // Real 3D camera position in local meters (East=+X, North=+Y, Up=+Z)
+uniform sampler2D uCoastTex;  // R = smoothed land mask [0..1], G = tight shore proximity [0..1] (~420 m)
 uniform vec4 uCoastRect;      // (minX, maxX, minY, maxY) in local meters
 uniform float uHasCoast;      // 1.0 once DEM mask is uploaded
 
 varying vec2 vLocalXY;
 
-float hash21(vec2 p) {
-  p = fract(p * vec2(127.1, 311.7));
-  p += dot(p, p + 34.23);
-  return fract(p.x * p.y);
+// Unit-circle pseudo-random 2D gradient for smooth C2 Perlin gradient noise (zero blocky pillows)
+vec2 hashGrad(vec2 p) {
+  float h = fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+  float ang = h * 6.2831853;
+  return vec2(cos(ang), sin(ang));
 }
 
-// Smooth cubic value noise + exact analytical gradient (val, d/dx, d/dy)
-vec3 noised(vec2 p) {
+// Quintic C2 2D gradient noise returning (value in [-0.7..0.7], dVal/dx, dVal/dy)
+vec3 gradNoised(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  vec2 du = 6.0 * f * (1.0 - f);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
 
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
+  vec2 ga = hashGrad(i);
+  vec2 gb = hashGrad(i + vec2(1.0, 0.0));
+  vec2 gc = hashGrad(i + vec2(0.0, 1.0));
+  vec2 gd = hashGrad(i + vec2(1.0, 1.0));
 
-  float k1 = b - a;
-  float k2 = c - a;
-  float k3 = a - b - c + d;
+  float va = dot(ga, f);
+  float vb = dot(gb, f - vec2(1.0, 0.0));
+  float vc = dot(gc, f - vec2(0.0, 1.0));
+  float vd = dot(gd, f - vec2(1.0, 1.0));
 
-  return vec3(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y, du * vec2(k1 + k3 * u.y, k2 + k3 * u.x));
+  float k1 = vb - va;
+  float k2 = vc - va;
+  float k3 = va - vb - vc + vd;
+  float val = va + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
+
+  vec2 grad = ga
+    + (gb - ga) * u.x
+    + (gc - ga) * u.y
+    + (ga - gb - gc + gd) * (u.x * u.y)
+    + du * vec2(k1 + k3 * u.y, k2 + k3 * u.x);
+
+  return vec3(val, grad);
 }
 
-// Irrational rotation matrix to eliminate any axis-aligned or checkerboard wave repetition
-const mat2 ROT = mat2(0.80, -0.60, 0.60, 0.80);
+// Two narrowly crossed Amihan trade-wind wave trains (22 deg apart -> natural elongated diamond wavelets)
+const vec2 DIR_A = vec2(-0.743, -0.669);
+const vec2 PERP_A = vec2(0.669, -0.743);
+const vec2 DIR_B = vec2(-0.423, -0.906);
+const vec2 PERP_B = vec2(0.906, -0.423);
 
 void main() {
-  // Screen-space meters-per-pixel LOD (prevents horizon moire & blends gently into distant sea)
+  // Real 3D camera view direction (East=+X, North=+Y, Up=+Z)
+  vec3 toCam = uCamLocal - vec3(vLocalXY, 0.0);
+  float camDist = length(toCam);
+  vec3 V = toCam / max(camDist, 1.0);
+
+  // Seamless atmospheric horizon & distance fade: melts completely into MapLibre's sky haze at grazing pitch
   float mPerPx = max(length(fwidth(vLocalXY)), 1.0);
-  float horizonFade = 1.0 - smoothstep(140.0, 420.0, mPerPx);
-  float edgeDist = length(vLocalXY) / 76000.0;
-  float sheetFade = (1.0 - smoothstep(0.55, 1.0, edgeDist)) * horizonFade;
+  float horizonGrazing = smoothstep(0.035, 0.14, V.z);
+  float lodFade = 1.0 - smoothstep(130.0, 340.0, mPerPx);
+  float edgeFade = 1.0 - smoothstep(0.55, 0.98, length(vLocalXY) / 76000.0);
+  float sheetFade = horizonGrazing * lodFade * edgeFade;
   if (sheetFade <= 0.002) discard;
 
-  // Sample exact DEM coastline & shore-distance mask inside Burias visual DEM bounds
+  // Sample exact DEM coastline & tight shore-proximity mask (~420 m offshore)
   float landMask = 0.0;
   float shoreProx = 0.0;
   if (uHasCoast > 0.5) {
@@ -79,98 +102,119 @@ void main() {
       vec4 cm = texture2D(uCoastTex, uv);
       landMask = cm.r;
       float rectFeather =
-        smoothstep(0.0, 0.04, uv.x) * smoothstep(0.0, 0.04, 1.0 - uv.x) *
-        smoothstep(0.0, 0.04, uv.y) * smoothstep(0.0, 0.04, 1.0 - uv.y);
+        smoothstep(0.0, 0.03, uv.x) * smoothstep(0.0, 0.03, 1.0 - uv.x) *
+        smoothstep(0.0, 0.03, uv.y) * smoothstep(0.0, 0.03, 1.0 - uv.y);
       shoreProx = cm.g * rectFeather;
     }
   }
 
-  // Exact coastline clip: keep low coastal beaches & land strictly dry
-  float waterMask = 1.0 - smoothstep(0.24, 0.56, landMask);
+  // Exact shoreline clip: keep beaches and low coastal flats completely dry
+  float waterMask = 1.0 - smoothstep(0.22, 0.54, landMask);
   if (waterMask <= 0.004) discard;
 
-  // Compact 3-octave domain-rotated FBM waves (fast ANGLE/D3D11 compile, zero grid moire)
-  float h = 0.0;
-  vec2 g = vec2(0.0);
-  vec2 p = vLocalXY * (1.0 / 820.0);
-  mat2 rotAcc = mat2(1.0, 0.0, 0.0, 1.0);
-  float amp = 0.44;
-  float cellM = 820.0;
-  float driftSign = 1.0;
+  // Project local position onto the two narrowly-crossed anisotropic wind frames (4.0:1 fine elongated ripples)
+  vec2 baseA = vec2(dot(vLocalXY, DIR_A), dot(vLocalXY, PERP_A) * 0.25);
+  vec2 baseB = vec2(dot(vLocalXY, DIR_B), dot(vLocalXY, PERP_B) * 0.27);
+
+  // Fine, velvety 3-octave Nyquist-bandlimited ocean ripples (145 m -> 44 m -> 13 m)
+  vec2 grad = vec2(0.0);
+  float crest = 0.0;
+  float waveLen = 145.0;
+  float amp = 0.14;
+  float speed = 0.26;
 
   for (int i = 0; i < 3; i++) {
-    float nyq = 1.0 - smoothstep(cellM * 0.14, cellM * 0.48, mPerPx);
+    float nyq = 1.0 - smoothstep(waveLen * 0.15, waveLen * 0.44, mPerPx);
     if (nyq > 0.005) {
-      vec2 drift = vec2(-0.22 * driftSign, -0.15 + 0.28 * float(i)) * uTime;
-      vec3 n = noised(p + drift);
+      float invL = 1.0 / waveLen;
+      float tShift = uTime * speed;
+      vec3 na = gradNoised(baseA * invL + vec2(tShift, -tShift * 0.12));
+      vec3 nb = gradNoised(baseB * (invL * 1.23) + vec2(tShift * 0.85, tShift * 0.15));
+
       float w = amp * nyq;
-      h += (n.x - 0.5) * w;
-      g += (n.yz * rotAcc) * w * (1.7 + 0.45 * float(i));
+      crest += (na.x * 0.56 + nb.x * 0.44) * w;
+
+      vec2 gaW = DIR_A * na.y + PERP_A * (na.z * 0.25);
+      vec2 gbW = DIR_B * nb.y + PERP_B * (nb.z * 0.27);
+      grad += (gaW * 0.56 + gbW * 0.44) * w * 1.9;
     }
-    p = (ROT * p) * 2.75;
-    rotAcc = ROT * rotAcc;
-    cellM /= 2.75;
-    amp *= 0.68;
-    driftSign = -driftSign;
+    waveLen *= 0.30;
+    amp *= 0.88;
+    speed *= 1.45;
   }
 
-  vec3 N = normalize(vec3(-g.x * 0.55, -g.y * 0.55, 1.0));
+  // Gentle, silky ocean normal (avoids harsh zebra contrast while keeping unmistakable flowing ripples)
+  vec3 N = normalize(vec3(-grad.x * 0.38, -grad.y * 0.38, 1.0));
 
-  // Cohesive NW directional sunlight/moonlight matching terrain hillshading (azimuth 315 deg)
-  vec3 L = normalize(vec3(-0.62, 0.62, 0.48));
-  vec3 V = normalize(vec3(0.14, -0.48, 0.86));
+  float NdotV = clamp(dot(N, V), 0.001, 1.0);
+  float fresnel = 0.03 + 0.97 * pow(1.0 - NdotV, 4.2);
+
+  // Primary NW directional sun/moon light (azimuth 315 deg) + soft counter-sky bounce
+  vec3 L = normalize(uMode == 1 ? vec3(-0.56, 0.56, 0.61) : vec3(-0.62, 0.62, 0.48));
+  vec3 Lsky = normalize(vec3(0.45, -0.45, 0.77));
   vec3 H = normalize(L + V);
+  vec3 Hsky = normalize(Lsky + V);
 
-  float diff = clamp(dot(N, L), 0.0, 1.0);
-  float specBroad = pow(max(dot(N, H), 0.0), 14.0);
-  float detailSparkle = 1.0 - smoothstep(14.0, 120.0, mPerPx);
-  float specSparkle = pow(max(dot(N, H), 0.0), 46.0) * (0.25 + 0.75 * detailSparkle);
-  float swellCrest = smoothstep(-0.10, 0.28, h);
+  float NdotH = max(dot(N, H), 0.0);
+  float NdotHsky = max(dot(N, Hsky), 0.0);
 
-  // Organic inward-rolling shoreline surf ribbons along coves, lagoons & islets
-  float surfZone = smoothstep(0.46, 0.96, shoreProx);
-  float foam = 0.0;
-  if (surfZone > 0.004) {
-    vec3 warpN = noised(vLocalXY * 0.0022 + vec2(uTime * 0.06, -uTime * 0.05));
-    float rawWave = sin(shoreProx * 22.0 + uTime * 1.45 + warpN.x * 2.9);
-    float breakup = smoothstep(0.18, 0.82, warpN.x * 0.7 + (h + 0.5) * 0.3);
-    float surfLine = smoothstep(0.56, 0.95, rawWave) * surfZone * (0.45 + 0.55 * breakup);
-    float beachLip = smoothstep(0.84, 0.985, shoreProx) * (0.55 + 0.45 * sin(uTime * 1.65 + warpN.x * 4.0));
-    foam = clamp(surfLine * 0.74 + beachLip * 0.76, 0.0, 1.0) * (1.0 - smoothstep(95.0, 260.0, mPerPx));
+  // Tasteful, editorial water sheen: delicate satin glints (never clipped solid-white streaks)
+  float detailSparkle = 1.0 - smoothstep(10.0, 85.0, mPerPx);
+  float specSatin = pow(NdotH, 30.0) * 0.14 + pow(NdotHsky, 22.0) * 0.07;
+  float specGlint = pow(NdotH, 160.0) * (0.14 + 0.34 * detailSparkle);
+  float slopeLight = clamp(dot(N.xy, L.xy) * 2.6, -0.45, 0.75);
+  float waveFacet = smoothstep(-0.07, 0.14, crest + slopeLight * 0.14);
+
+  // Whisper-thin, calm shoreline swash strictly within ~380 m of the coast
+  float swashLod = 1.0 - smoothstep(26.0, 88.0, mPerPx);
+  float swash = 0.0;
+  if (shoreProx > 0.22 && swashLod > 0.01) {
+    float zone = smoothstep(0.28, 0.94, shoreProx);
+    vec3 coastVar = gradNoised(vLocalXY * 0.0026 + vec2(uTime * 0.025, -uTime * 0.02));
+    float train = sin(shoreProx * 14.0 + uTime * 1.05 + coastVar.x * 2.0);
+    float breakup = smoothstep(-0.30, 0.45, coastVar.x + crest * 1.4);
+    float ribbon = smoothstep(0.68, 0.97, train) * zone * (0.35 + 0.65 * breakup);
+    float lap = smoothstep(0.86, 0.985, shoreProx) * (0.50 + 0.50 * sin(uTime * 1.25 + coastVar.x * 3.0));
+    swash = clamp(ribbon * 0.48 + lap * 0.52, 0.0, 1.0) * swashLod;
   }
 
-  float shallowGlow = smoothstep(0.52, 0.96, shoreProx) * (0.75 + 0.25 * swellCrest);
-
-  vec3 swellCol;
+  vec3 deepCol;
+  vec3 skyReflCol;
   vec3 glintCol;
-  vec3 foamCol;
+  vec3 swashCol;
   float baseAlpha;
 
   if (uMode == 1) {
-    swellCol = mix(vec3(0.10, 0.38, 0.56), vec3(0.22, 0.68, 0.76), clamp(shallowGlow * 0.78 + swellCrest * 0.28, 0.0, 1.0));
-    glintCol = vec3(1.0, 0.98, 0.90);
-    foamCol = vec3(0.96, 0.99, 1.0);
-    baseAlpha = 0.14 + swellCrest * 0.14 + shallowGlow * 0.12;
+    // Daylight tropical sea: serene sapphire-teal sheen + subtle champagne sunlight glints
+    deepCol = vec3(0.09, 0.33, 0.49);
+    skyReflCol = vec3(0.54, 0.76, 0.88);
+    glintCol = vec3(0.98, 0.96, 0.89);
+    swashCol = vec3(0.95, 0.98, 1.0);
+    baseAlpha = 0.07 + fresnel * 0.22 + waveFacet * 0.09;
   } else if (uMode == 2) {
-    swellCol = mix(vec3(0.03, 0.11, 0.20), vec3(0.12, 0.40, 0.56), clamp(shallowGlow * 0.7 + swellCrest * 0.28, 0.0, 1.0));
-    glintCol = vec3(0.56, 0.88, 0.98);
-    foamCol = vec3(0.56, 0.88, 0.96);
-    baseAlpha = 0.13 + swellCrest * 0.13 + shallowGlow * 0.10;
+    // Night chart: subtle architectural midnight-cyan ripple sheen
+    deepCol = vec3(0.03, 0.11, 0.18);
+    skyReflCol = vec3(0.16, 0.36, 0.48);
+    glintCol = vec3(0.56, 0.84, 0.94);
+    swashCol = vec3(0.52, 0.82, 0.92);
+    baseAlpha = 0.06 + fresnel * 0.20 + waveFacet * 0.08;
   } else {
-    swellCol = mix(vec3(0.04, 0.16, 0.28), vec3(0.14, 0.48, 0.58), clamp(shallowGlow * 0.76 + swellCrest * 0.28, 0.0, 1.0));
-    glintCol = vec3(0.72, 0.92, 1.0);
-    foamCol = vec3(0.80, 0.95, 0.99);
-    baseAlpha = 0.15 + swellCrest * 0.14 + shallowGlow * 0.11;
+    // Maritime twilight: calm deep slate-teal reflection + subtle cool silver-moonlight ripples
+    deepCol = vec3(0.04, 0.14, 0.23);
+    skyReflCol = vec3(0.24, 0.46, 0.59);
+    glintCol = vec3(0.76, 0.90, 0.98);
+    swashCol = vec3(0.78, 0.92, 0.97);
+    baseAlpha = 0.07 + fresnel * 0.22 + waveFacet * 0.09;
   }
 
-  vec3 col = swellCol * (0.78 + 0.42 * diff);
-  col += glintCol * (specBroad * 0.24 + specSparkle * 0.62);
-  col = mix(col, foamCol, foam * 0.85);
+  vec3 col = mix(deepCol, skyReflCol, clamp(fresnel * 0.78 + waveFacet * 0.38, 0.0, 1.0));
+  col += glintCol * (specSatin + specGlint);
+  col = mix(col, swashCol, swash * 0.62);
 
   float alpha = clamp(
-    (baseAlpha + specBroad * 0.14 + specSparkle * 0.30 + foam * 0.50) * waterMask * sheetFade,
+    (baseAlpha + specSatin * 0.24 + specGlint * 0.34 + swash * 0.32) * waterMask * sheetFade,
     0.0,
-    0.78
+    0.48
   );
   gl_FragColor = vec4(col, alpha);
 }
@@ -179,9 +223,10 @@ void main() {
 export type OceanMode = 'dark' | 'light' | 'night';
 
 /**
- * Single-draw-call animated 3D ocean surface with compact 3-octave domain-rotated FBM swells,
- * strict per-octave Nyquist anti-aliasing, sunlit specular sheen, and organic inward-rolling
- * shoreline surf ripples masked cleanly to the Burias Island DEM coastline.
+ * Single-draw-call editorial animated 3D ocean surface:
+ *  - Anisotropic 3-octave C2 gradient-noise wind swells (narrow 22° cross-spread, zero grid/blobs)
+ *  - Real 3D camera-driven Schlick Fresnel sky reflections, horizon fog melt, and sunlit glints
+ *  - Tight (~420 m) whisper-thin coastal swash masked cleanly to the Burias Island DEM coastline
  */
 export class OceanWaterSurface {
   readonly mesh: Mesh;
@@ -204,6 +249,7 @@ export class OceanWaterSurface {
       uniforms: {
         uTime: { value: 0 },
         uMode: { value: 0 },
+        uCamLocal: { value: new Vector3(0, -14000, 9000) },
         uCoastTex: { value: dummy },
         uCoastRect: { value: new Vector4(-40000, 40000, -40000, 40000) },
         uHasCoast: { value: 0 },
@@ -212,18 +258,18 @@ export class OceanWaterSurface {
 
     const geo = new PlaneGeometry(160_000, 160_000, 1, 1);
     this.mesh = new Mesh(geo, this.mat);
-    this.mesh.position.set(0, 0, 0.8);
+    this.mesh.position.set(0, 0, 0.7);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = -5;
   }
 
   /**
-   * Build a compact 384x318 coastline & shore-proximity mask from `visualDem` in ~3-4 ms.
-   * R = smoothed land mask, G = normalized shore proximity [0..1] over ~2.4 km offshore.
+   * Build a crisp 512x424 coastline & tight (~420 m) shore-proximity mask from `visualDem` (~4 ms).
+   * R = smoothed land mask, G = normalized coastal swash proximity [0..1] over ~420 m offshore.
    */
   setCoastlineDem(dem: DemGrid): void {
-    const tw = 384;
-    const th = 318;
+    const tw = 512;
+    const th = 424;
     const total = tw * th;
     const land = new Uint8Array(total);
     const { width: dw, height: dh, elevations, bounds } = dem;
@@ -242,8 +288,8 @@ export class OceanWaterSurface {
       }
     }
 
-    // Fast 2-pass Chamfer distance transform (10/14 weights) for smooth coastal surf band
-    const maxDist = 200; // ~20 texels ≈ 2.6 km offshore
+    // Tight 2-pass Chamfer distance transform: ~4.2 texels ≈ 420 m coastal swash band (zero neon halo!)
+    const maxDist = 46;
     const dist = new Uint16Array(total);
     for (let i = 0; i < total; i++) dist[i] = land[i] ? 0 : maxDist;
 
@@ -283,6 +329,7 @@ export class OceanWaterSurface {
     }
 
     const rgba = new Uint8Array(total * 4);
+    const invMax = 255 / maxDist;
     for (let r = 0; r < th; r++) {
       const ro = r * tw;
       for (let c = 0; c < tw; c++) {
@@ -292,11 +339,9 @@ export class OceanWaterSurface {
         if (c < tw - 1) lSum += land[i + 1];
         if (r > 0) lSum += land[i - tw];
         if (r < th - 1) lSum += land[i + tw];
-        const landSmooth = Math.round((lSum / 8) * 255);
-        const prox = Math.max(0, Math.min(255, Math.round((1 - dist[i] / maxDist) * 255)));
         const p = i * 4;
-        rgba[p] = landSmooth;
-        rgba[p + 1] = prox;
+        rgba[p] = (lSum * 255) >> 3;
+        rgba[p + 1] = Math.max(0, Math.min(255, ((maxDist - dist[i]) * invMax) | 0));
         rgba[p + 2] = 0;
         rgba[p + 3] = 255;
       }
@@ -320,6 +365,10 @@ export class OceanWaterSurface {
 
   setMode(mode: OceanMode): void {
     this.mat.uniforms.uMode.value = mode === 'light' ? 1 : mode === 'night' ? 2 : 0;
+  }
+
+  setCameraPos(x: number, y: number, z: number): void {
+    (this.mat.uniforms.uCamLocal.value as Vector3).set(x, y, z);
   }
 
   tick(seconds: number): void {

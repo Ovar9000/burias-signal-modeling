@@ -70,6 +70,13 @@ export function HelpGuide() {
             bottom bar. The panel on the right shows how many people each tower serves, and the share of
             people in each barangay with usable signal.
           </Step>
+          <Step n={5} title="Move smoothly in 3D">
+            Drag to pan, or hold <em>Right-click</em>, <em>Middle-click</em>, or <em>Shift+drag</em> to
+            orbit and tilt. Scroll to zoom (<em>Shift+scroll</em> tilts), or use the compass &amp;{' '}
+            <em>3D</em> controls at the bottom-right. Keyboard: <em>W/A/S/D</em> or arrow keys glide,{' '}
+            <em>Q/Z</em> orbit, <em>R/F</em> tilt, <em>T</em> toggles 2D/3D, <em>N</em> faces North, and{' '}
+            <em>E</em> jumps to eye level.
+          </Step>
         </ol>
 
         <p className="mt-4 text-[12px] text-[var(--ink-muted)]">

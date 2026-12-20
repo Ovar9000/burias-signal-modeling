@@ -42,6 +42,8 @@ import {
   type TerrainLook,
 } from './terrainVisuals';
 import { ThreeTowerLayer } from './ThreeTowerLayer';
+import { attachEnhancedMapControls, type CameraControlHandle } from './mapControls';
+import { CameraControlDock } from '../components/CameraControlDock';
 import { shortTowerName } from '../ui/feedText';
 import { colorForCoveragePct } from '../ui/signalLevels';
 
@@ -302,6 +304,9 @@ const RF_IMAGE_COORDS: [[number, number], [number, number], [number, number], [n
 export function MapViewport() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const controlsRef = useRef<CameraControlHandle | null>(null);
+  const compassNeedleRef = useRef<SVGSVGElement | null>(null);
+  const tiltBadgeRef = useRef<HTMLSpanElement | null>(null);
   const threeLayerRef = useRef<ThreeTowerLayer | null>(null);
   const towerMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
   const barangayMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
@@ -552,7 +557,17 @@ export function MapViewport() {
       zoom: initCam.zoom,
       pitch: initCam.pitch,
       bearing: initCam.bearing,
+      minZoom: 7.4,
+      maxZoom: 17.6,
       maxPitch: 85,
+      maxBounds: [
+        [121.2, 11.4],
+        [125.0, 14.9],
+      ],
+      bearingSnap: 0,
+      pitchWithRotate: true,
+      boxZoom: false,
+      keyboard: false,
       attributionControl: { compact: true },
       canvasContextAttributes: {
         antialias: true,
@@ -1087,13 +1102,26 @@ export function MapViewport() {
       },
     });
 
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-right');
     // Start with the map credits folded behind their (i) button; they unfold on click. This is
     // MapLibre's own folded state: it opens them by itself only while the class is missing.
     const credits = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
     credits?.classList.add('maplibregl-compact');
     credits?.setAttribute('open', '');
+
+    // Enhanced 3D controls: horizon-safe eye-level pan, middle/right/Shift-drag orbit, WASD glide, & compass sync
+    const camControls = attachEnhancedMapControls(map, (bearingDeg, pitchDeg) => {
+      if (compassNeedleRef.current) {
+        compassNeedleRef.current.style.transform = `rotate(${-bearingDeg}deg)`;
+      }
+      if (tiltBadgeRef.current) {
+        const nextLabel = pitchDeg >= 14 ? '3D' : '2D';
+        if (tiltBadgeRef.current.textContent !== nextLabel) {
+          tiltBadgeRef.current.textContent = nextLabel;
+        }
+      }
+    });
+    controlsRef.current = camControls;
 
     const threeLayer = new ThreeTowerLayer();
     threeLayerRef.current = threeLayer;
@@ -1233,11 +1261,11 @@ export function MapViewport() {
         st.addTower(e.lngLat.lng, e.lngLat.lat, elev);
         return;
       }
-      // Screen-space hit-test around each proposed tower's base & vertical 3D spire silhouette
-      // Scales cleanly for close-up eye-level views where spires tower higher in screen space
-      const zoomScale = Math.max(1, Math.pow(1.38, map.getZoom() - 12));
-      const spireHitTop = Math.min(260, 95 * zoomScale);
-      const spireHitWidth = Math.min(54, 34 * Math.sqrt(zoomScale));
+      // Tight screen-space hit-test around each proposed tower's base & vertical 3D spire silhouette
+      // (avoids stealing nearby terrain clicks while remaining easy to tap at eye level)
+      const zoomScale = Math.max(1, Math.pow(1.3, map.getZoom() - 12));
+      const spireHitTop = Math.min(165, 76 * zoomScale);
+      const spireHitWidth = Math.min(30, 20 * Math.sqrt(zoomScale));
       let hitId: string | null = null;
       let bestDist = Infinity;
       for (const t of st.proposedTowers) {
@@ -1329,6 +1357,8 @@ export function MapViewport() {
     return () => {
       window.__captureBuriasMapPng = undefined;
       declutterFnRef.current = null;
+      controlsRef.current?.dispose();
+      controlsRef.current = null;
       gpuTerrainRef.current?.dispose();
       gpuTerrainRef.current = null;
       for (const m of towerMarkersRef.current.values()) m.remove();
@@ -1348,13 +1378,14 @@ export function MapViewport() {
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    map.getCanvas().style.cursor = placementMode ? 'crosshair' : '';
+    map.getCanvas().style.cursor = placementMode ? 'crosshair' : 'grab';
   }, [placementMode]);
 
   // 3. Camera fly-to presets
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !cameraRequest) return;
+    controlsRef.current?.stopCoast();
     map.flyTo({
       center: cameraRequest.center,
       zoom: cameraRequest.zoom,
@@ -1552,6 +1583,7 @@ export function MapViewport() {
     setPaint('burias-roads-arterial-line', 'line-color', roadStyle.arterial);
     setPaint('burias-road-labels', 'text-color', roadStyle.label);
     setPaint('burias-road-labels', 'text-halo-color', roadStyle.halo);
+    setPaint('ocean-bg', 'background-color', look === 'night' ? '#071018' : isLight ? '#bdd4e3' : '#112536');
     setPaint('burias-relief-layer', 'raster-opacity', 1);
     setPaint('burias-microrelief-layer', 'raster-opacity', 1);
     if (map.getLayer('rf-coverage-layer')) {
@@ -1565,17 +1597,17 @@ export function MapViewport() {
               'sky-color': '#5c9cd1',
               'sky-horizon-blend': 0.6,
               'horizon-color': '#f4efe6',
-              'horizon-fog-blend': 0.74,
+              'horizon-fog-blend': 0.78,
               'fog-color': '#cde0ed',
-              'fog-ground-blend': 0.44,
+              'fog-ground-blend': 0.62,
             }
           : {
               'sky-color': '#050e19',
               'sky-horizon-blend': 0.68,
               'horizon-color': '#385f7c',
-              'horizon-fog-blend': 0.74,
+              'horizon-fog-blend': 0.78,
               'fog-color': '#142c40',
-              'fog-ground-blend': 0.48,
+              'fog-ground-blend': 0.64,
             }
       );
       map.setLight({
@@ -2452,6 +2484,12 @@ export function MapViewport() {
   return (
     <div className="relative h-screen w-screen overflow-hidden">
       <div ref={containerRef} className="h-full w-full" aria-label="Burias Island 3D RF Simulation Map" />
+      <CameraControlDock
+        mapRef={mapRef}
+        controlsRef={controlsRef}
+        compassNeedleRef={compassNeedleRef}
+        tiltBadgeRef={tiltBadgeRef}
+      />
     </div>
   );
 }
