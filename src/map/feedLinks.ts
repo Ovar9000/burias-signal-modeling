@@ -24,11 +24,11 @@ export function drawnMastHeightM(heightAglM: number, exaggeration: number): numb
   return Math.max(heightAglM * Math.max(exaggeration, 1) * 3.1, 105);
 }
 
-/** Height above ground where a node's dish is drawn. */
+/** Height above ground where a node's dish is drawn (just below the service platform). */
 function drawnDishHeightM(node: FeedNode, exaggeration: number): number {
   return node.kind === 'tower'
-    ? drawnSpireHeightM(node.dishHeightAglM + FEED_DISH.belowTopM, exaggeration) - 50
-    : drawnMastHeightM(node.dishHeightAglM, exaggeration) * 0.82;
+    ? drawnSpireHeightM(node.dishHeightAglM + FEED_DISH.belowTopM, exaggeration) * 0.77
+    : drawnMastHeightM(node.dishHeightAglM, exaggeration) * 0.76;
 }
 
 const BEAM_VERT = `
@@ -211,29 +211,49 @@ export class FeedLinks {
     }
   }
 
-  /** Parabolic dish facing along the beam. */
+  /** High-performance shrouded white microwave drum dish aimed along the beam. */
   private addDish(at: THREE.Vector3, toward: THREE.Vector3): void {
     const aim = new THREE.Vector3().subVectors(toward, at).normalize();
     const dish = new THREE.Group();
-    const shell = new THREE.Mesh(
-      new THREE.LatheGeometry(
-        [0, 4, 8, 11.5, 14].map((r) => new THREE.Vector2(r, (r * r) / 34)),
-        20
-      ),
-      new THREE.MeshStandardMaterial({
-        color: 0xe2ecf4,
-        metalness: 0.25,
-        roughness: 0.45,
-        side: THREE.DoubleSide,
-      })
+    const r = 8.4;
+    const depth = r * 0.72;
+
+    const shroudMat = new THREE.MeshStandardMaterial({
+      color: 0xeaf0f5,
+      metalness: 0.25,
+      roughness: 0.42,
+    });
+    const radomeMat = new THREE.MeshStandardMaterial({
+      color: 0xf7f9fc,
+      metalness: 0.1,
+      roughness: 0.34,
+    });
+    const gasketMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      metalness: 0.55,
+      roughness: 0.46,
+    });
+
+    // Cylindrical shroud drum
+    const shroud = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.98, depth, 20), shroudMat);
+    // Tapered rear reflector cone
+    const rear = new THREE.Mesh(
+      new THREE.CylinderGeometry(r * 0.94, r * 0.38, depth * 0.52, 16),
+      shroudMat
     );
-    const horn = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.2, 1.2, 9, 6),
-      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.5 })
-    );
-    horn.position.y = 4.5;
-    dish.add(shell, horn);
-    dish.position.copy(at).addScaledVector(aim, 9);
+    rear.position.y = -depth * 0.68;
+    // Weatherproof dark rim collar
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.03, r * 1.03, depth * 0.09, 20), gasketMat);
+    rim.position.y = depth * 0.49;
+    // Convex matte radome cover
+    const cover = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.86, r * 0.98, depth * 0.15, 20), radomeMat);
+    cover.position.y = depth * 0.55;
+    // Rear steel standoff arm connecting back into the mast
+    const mountArm = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 10, 6), gasketMat);
+    mountArm.position.y = -depth * 1.05;
+
+    dish.add(shroud, rear, rim, cover, mountArm);
+    dish.position.copy(at).addScaledVector(aim, 10.5);
     dish.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), aim);
     this.group.add(dish);
   }

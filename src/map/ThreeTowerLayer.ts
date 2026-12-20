@@ -4,6 +4,14 @@ import { BURIAS_CENTER } from '../rf/constants';
 import { transientDragState } from '../store/useSimStore';
 import type { FeedNetwork, ProposedTower, SectorAntenna } from '../types/rf';
 import { drawnMastHeightM, drawnSpireHeightM, FeedLinks, type FeedLinkOptions } from './feedLinks';
+import {
+  buildExistingPhotoLatticeTower,
+  buildProposedMacroTower,
+  buildRelayFeedMast,
+  type AnimatedBeaconGlow,
+  type AnimatedPulseRing,
+  type AnimatedSpinRing,
+} from './towerModels';
 
 interface SceneSyncPayload {
   towers: ProposedTower[];
@@ -14,48 +22,11 @@ interface SceneSyncPayload {
   uiTheme?: 'dark' | 'light';
 }
 
-interface AnimatedPulseRing {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
-  phase: number;
-  baseRadius: number;
-}
-
-interface AnimatedSpinRing {
-  obj: THREE.Object3D;
-  speed: number;
-}
-
-interface AnimatedBeaconGlow {
-  mat: THREE.MeshBasicMaterial;
-  baseOpacity: number;
-  phase: number;
-}
-
-/**
- * Helper to create a 3D cylindrical strut between two local Vector3 points.
- */
-function createStrut(
-  a: THREE.Vector3,
-  b: THREE.Vector3,
-  radiusBottom: number,
-  radiusTop: number,
-  mat: THREE.Material,
-  radialSegments = 6
-): THREE.Mesh {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = dir.length();
-  const geo = new THREE.CylinderGeometry(radiusTop, radiusBottom, len, radialSegments);
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.copy(a).add(b).multiplyScalar(0.5);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-  return mesh;
-}
-
 /**
  * Three.js 3D Custom Layer synchronized to MapLibre GL JS v6's projection matrix.
- * Renders sculptural futuristic telecom spires (Exo-Truss, Aero-Monolith, Sky-Needle),
- * angled phased-array 5G/LTE sector blades, holographic radiation field envelopes,
+ * Renders authentic aviation-painted red/white existing town lattice towers, next-gen
+ * typhoon-rated proposed macro towers (Lattice, Monopole, Guyed mast), paired 4G/5G
+ * sector panel arrays, shrouded microwave backhaul drums, holographic radiation lobes,
  * animated telemetry ground reticles, and the dish beams that feed each tower.
  */
 export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
@@ -103,17 +74,17 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
 
-    // 3-point architectural lighting rig for brushed titanium & obsidian spires
-    const hemi = new THREE.HemisphereLight(0xe0f2fe, 0x0b1624, 1.25);
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.25);
+    // Balanced 3-point outdoor daylight/twilight lighting rig so galvanized & red/white steel reads crisply
+    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x263849, 1.45);
+    const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.1);
     keyLight.position.set(-1800, 1900, 2200);
-    const rimLight = new THREE.DirectionalLight(0x38d9f5, 1.15);
-    rimLight.position.set(1800, -1400, 1400);
+    const fillLight = new THREE.DirectionalLight(0xbcd8f0, 1.15);
+    fillLight.position.set(1800, -1400, 1600);
 
     this.scene.add(
       hemi,
       keyLight,
-      rimLight,
+      fillLight,
       this.baselineGroup,
       this.towerGroup,
       this.lobeGroup,
@@ -230,18 +201,30 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     const exag = payload.terrainExaggeration;
     const isLight = payload.uiTheme === 'light';
     const isBeforeOnly = payload.comparisonMode === 'before';
+    const animHooks = {
+      pulseRings: this.pulseRings,
+      spinRings: this.spinRings,
+      beaconGlows: this.beaconGlows,
+    };
 
-    // Compact industrial lattice masts for the 3 existing inland Poblacion towers (+ Claveria)
+    // Authentic aviation red/white X-braced steel lattice towers for the existing Poblacion & Claveria sites
     if (payload.baselineTowers) {
-      for (const baseTower of payload.baselineTowers) {
+      payload.baselineTowers.forEach((baseTower, bIdx) => {
         const baseAlt = baseTower.groundElevationM * exag;
         const visualH = drawnMastHeightM(baseTower.heightAglM, exag);
         const pos = this.lngLatAltToLocal(baseTower.lng, baseTower.lat, baseAlt);
-        this.buildBaselineMicroMast(pos, visualH, baseTower.color, this.baselineGroup);
-      }
+        const existingMesh = buildExistingPhotoLatticeTower(
+          pos,
+          visualH,
+          baseTower.color,
+          bIdx,
+          animHooks
+        );
+        this.baselineGroup.add(existingMesh);
+      });
     }
 
-    // Sculpted futuristic proposed towers
+    // Next-gen typhoon-rated proposed macro towers (Lattice / Monopole / Guyed)
     payload.towers.forEach((tower, idx) => {
       if (!tower.enabled) return;
       const isDragged =
@@ -251,12 +234,22 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       const groundM = isDragged ? transientDragState.groundElevationM : tower.groundElevationM;
 
       const baseAlt = groundM * exag;
-      // Generous architectural scale so futuristic spires command the 3D island silhouette
       const visualMastH = drawnSpireHeightM(tower.heightAglM, exag);
       const basePos = this.lngLatAltToLocal(lng, lat, baseAlt);
       const isSelected = tower.id === payload.selectedTowerId;
 
-      this.buildFuturisticTowerMesh(tower, basePos, visualMastH, isSelected, isLight, isBeforeOnly, idx);
+      const towerMesh = buildProposedMacroTower(
+        tower,
+        basePos,
+        visualMastH,
+        isSelected,
+        isLight,
+        isBeforeOnly,
+        idx,
+        animHooks
+      );
+      this.towerGroup.add(towerMesh);
+      this.towerGroupsById.set(tower.id, towerMesh);
 
       if (tower.show3DLobes && !isBeforeOnly) {
         const lobeHex = isSelected
@@ -291,543 +284,17 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       );
       for (const n of network.nodes) {
         if (!shown.has(n.id) || (n.kind !== 'source' && n.kind !== 'relay')) continue;
-        this.buildBaselineMicroMast(
-          this.lngLatAltToLocal(n.lng, n.lat, n.groundElevationM * opts.exaggeration),
-          drawnMastHeightM(n.dishHeightAglM, opts.exaggeration),
-          '#58dcf2',
-          this.feedMastGroup
+        this.feedMastGroup.add(
+          buildRelayFeedMast(
+            this.lngLatAltToLocal(n.lng, n.lat, n.groundElevationM * opts.exaggeration),
+            drawnMastHeightM(n.dishHeightAglM, opts.exaggeration),
+            '#58dcf2'
+          )
         );
       }
       this.feedLinks.sync(network, opts);
     }
     this.map?.triggerRepaint();
-  }
-
-  /**
-   * Compact existing town tower (industrial red/white lattice mast with carrier ring)
-   * so all 3 real inland Poblacion masts are clearly visible alongside the taller futuristic spires.
-   */
-  private buildBaselineMicroMast(
-    basePos: THREE.Vector3,
-    mastH: number,
-    accentHex: string,
-    parent: THREE.Group
-  ): void {
-    const group = new THREE.Group();
-    group.position.copy(basePos);
-
-    const accent = new THREE.Color(accentHex);
-
-    const padGeo = new THREE.CylinderGeometry(20, 24, 7, 6);
-    padGeo.rotateX(Math.PI / 2);
-    const padMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      metalness: 0.45,
-      roughness: 0.65,
-    });
-    const pad = new THREE.Mesh(padGeo, padMat);
-    pad.position.z = 3.5;
-    group.add(pad);
-
-    const ringGeo = new THREE.RingGeometry(24, 30, 24);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: accent,
-      transparent: true,
-      opacity: 0.72,
-      side: THREE.DoubleSide,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.z = 4;
-    group.add(ring);
-
-    const steelMat = new THREE.MeshStandardMaterial({
-      color: 0xcbd5e1,
-      metalness: 0.6,
-      roughness: 0.45,
-    });
-    const paintRedMat = new THREE.MeshStandardMaterial({
-      color: 0xdc4c4c,
-      metalness: 0.45,
-      roughness: 0.5,
-    });
-
-    // 3-tier compact 4-leg industrial lattice mast
-    const tiers = 3;
-    const zStart = 7;
-    const span = (mastH - zStart) / tiers;
-    for (let t = 0; t < tiers; t++) {
-      const z0 = zStart + t * span;
-      const z1 = z0 + span;
-      const r0 = 13 * (1 - (t / tiers) * 0.55);
-      const r1 = 13 * (1 - ((t + 1) / tiers) * 0.55);
-      const legMat = t % 2 === 0 ? steelMat : paintRedMat;
-      const pts0: THREE.Vector3[] = [];
-      const pts1: THREE.Vector3[] = [];
-      for (let k = 0; k < 4; k++) {
-        const ang = (k * Math.PI) / 2 + Math.PI / 4;
-        pts0.push(new THREE.Vector3(Math.cos(ang) * r0, Math.sin(ang) * r0, z0));
-        pts1.push(new THREE.Vector3(Math.cos(ang) * r1, Math.sin(ang) * r1, z1));
-      }
-      for (let k = 0; k < 4; k++) {
-        const next = (k + 1) % 4;
-        group.add(createStrut(pts0[k], pts1[k], 1.7, 1.4, legMat, 5));
-        group.add(createStrut(pts1[k], pts1[next], 1.1, 1.1, legMat, 4));
-      }
-    }
-
-    // Small legacy microwave drum + obstruction tip
-    const drumGeo = new THREE.CylinderGeometry(6, 6, 4.5, 12);
-    const drum = new THREE.Mesh(drumGeo, steelMat);
-    drum.position.set(8, 0, mastH * 0.72);
-    group.add(drum);
-
-    const tipGeo = new THREE.SphereGeometry(5.5, 10, 10);
-    const tipMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-    const tip = new THREE.Mesh(tipGeo, tipMat);
-    tip.position.z = mastH + 6;
-    group.add(tip);
-
-    parent.add(group);
-  }
-
-  /**
-   * Sculpted Futuristic Telecom Spire:
-   *  - Hexagonal stepped architectural plinth + glowing perimeter collar + animated radar wave
-   *  - 3 bespoke structural archetypes (Exo-Truss / Aero-Monolith / Sky-Needle)
-   *  - Glowing internal photonic fiber conduit
-   *  - Cantilevered sky-deck with angled phased-array sector blades & emitter strips
-   *  - Double-halo photonic crown + precision lightning finial
-   */
-  private buildFuturisticTowerMesh(
-    tower: ProposedTower,
-    basePos: THREE.Vector3,
-    mastH: number,
-    isSelected: boolean,
-    isLight: boolean,
-    dimmed: boolean,
-    index: number
-  ): void {
-    const group = new THREE.Group();
-    group.position.copy(basePos);
-
-    const primaryAccent = isSelected
-      ? new THREE.Color(isLight ? 0xd97706 : 0xf0be56) // Signal brass-gold when selected
-      : new THREE.Color(isLight ? 0x0284c7 : 0x38d9f5); // Futuristic ice-cyan default
-
-    const secondaryAccent = new THREE.Color(isSelected ? 0xfff3c4 : 0xa5f3fc);
-    const opacityScale = dimmed ? 0.35 : 1.0;
-
-    // Shared architectural materials
-    const darkAlloyMat = new THREE.MeshStandardMaterial({
-      color: isLight ? 0x243442 : 0x16222e,
-      metalness: 0.82,
-      roughness: 0.28,
-      transparent: dimmed,
-      opacity: opacityScale,
-    });
-
-    const titaniumMat = new THREE.MeshStandardMaterial({
-      color: isLight ? 0xcbd5e1 : 0xdbe7f3,
-      metalness: 0.88,
-      roughness: 0.22,
-      transparent: dimmed,
-      opacity: opacityScale,
-    });
-
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: primaryAccent,
-      transparent: true,
-      opacity: (isSelected ? 0.96 : 0.84) * opacityScale,
-    });
-
-    const softGlowMat = new THREE.MeshBasicMaterial({
-      color: primaryAccent,
-      transparent: true,
-      opacity: (isSelected ? 0.36 : 0.24) * opacityScale,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-
-    // 1. STEPPED HEXAGONAL FOUNDATION PLINTH + TELEMETRY RINGS
-    const plinthLowerGeo = new THREE.CylinderGeometry(36, 44, 10, 6);
-    plinthLowerGeo.rotateX(Math.PI / 2);
-    const plinthLower = new THREE.Mesh(plinthLowerGeo, darkAlloyMat);
-    plinthLower.position.z = 5;
-    group.add(plinthLower);
-
-    const plinthUpperGeo = new THREE.CylinderGeometry(24, 32, 12, 6);
-    plinthUpperGeo.rotateX(Math.PI / 2);
-    const plinthUpper = new THREE.Mesh(plinthUpperGeo, titaniumMat);
-    plinthUpper.position.z = 14;
-    group.add(plinthUpper);
-
-    // Glowing hexagonal base collar ring + soft architectural ground aura for eye-level presence
-    const baseCollarGeo = new THREE.RingGeometry(43, 49, 6);
-    const baseCollar = new THREE.Mesh(baseCollarGeo, glowMat);
-    baseCollar.position.z = 5;
-    group.add(baseCollar);
-
-    const groundAuraGeo = new THREE.RingGeometry(48, isSelected ? 105 : 82, 36);
-    const groundAuraMat = new THREE.MeshBasicMaterial({
-      color: primaryAccent,
-      transparent: true,
-      opacity: (isSelected ? 0.16 : 0.1) * opacityScale,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const groundAura = new THREE.Mesh(groundAuraGeo, groundAuraMat);
-    groundAura.position.z = 3;
-    group.add(groundAura);
-
-    // Outer precision telemetry reticle (slowly rotates on selected tower)
-    const reticleGroup = new THREE.Group();
-    reticleGroup.position.z = 4;
-    const reticleRadius = isSelected ? 78 : 62;
-    const reticleRingGeo = new THREE.RingGeometry(reticleRadius - 2.5, reticleRadius, 48);
-    const reticleRing = new THREE.Mesh(reticleRingGeo, softGlowMat);
-    reticleGroup.add(reticleRing);
-
-    // 6 radial compass ticks around reticle
-    const tickMat = new THREE.MeshBasicMaterial({
-      color: primaryAccent,
-      transparent: true,
-      opacity: (isSelected ? 0.85 : 0.45) * opacityScale,
-      side: THREE.DoubleSide,
-    });
-    for (let t = 0; t < 6; t++) {
-      const ang = (t * Math.PI) / 3;
-      const tickGeo = new THREE.PlaneGeometry(3.2, isSelected ? 14 : 9);
-      const tick = new THREE.Mesh(tickGeo, tickMat);
-      tick.position.set(
-        Math.cos(ang) * (reticleRadius + 6),
-        Math.sin(ang) * (reticleRadius + 6),
-        0.5
-      );
-      tick.rotation.z = ang - Math.PI / 2;
-      reticleGroup.add(tick);
-    }
-    group.add(reticleGroup);
-    if (!dimmed) {
-      this.spinRings.push({ obj: reticleGroup, speed: isSelected ? 0.42 : 0.16 });
-    }
-
-    // Animated expanding radar pulse ring
-    if (!dimmed) {
-      const pulseGeo = new THREE.RingGeometry(0.92, 1.0, 48);
-      const pulseMat = new THREE.MeshBasicMaterial({
-        color: primaryAccent,
-        transparent: true,
-        opacity: 0.48,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const pulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
-      pulseMesh.position.z = 3.5;
-      const baseR = isSelected ? 66 : 52;
-      pulseMesh.scale.set(baseR, baseR, 1);
-      group.add(pulseMesh);
-      this.pulseRings.push({
-        mesh: pulseMesh,
-        mat: pulseMat,
-        phase: index * 1.7,
-        baseRadius: baseR,
-      });
-    }
-
-    // 2. MAIN ARCHITECTURAL SPIRE BODY (3 Distinct Futuristic Archetypes)
-    const deckZ = mastH - 22;
-
-    if (tower.structureType === 'monopole') {
-      // AERO-MONOLITH SPIRE: fluted dark-alloy obelisk with 4 glowing vertical light channels
-      const coreGeo = new THREE.CylinderGeometry(8.5, 19, deckZ, 8);
-      coreGeo.rotateX(Math.PI / 2);
-      const coreMesh = new THREE.Mesh(coreGeo, darkAlloyMat);
-      coreMesh.position.z = deckZ * 0.5 + 8;
-      group.add(coreMesh);
-
-      // 4 sculpted titanium aero-fins with recessed luminous light strips
-      for (let k = 0; k < 4; k++) {
-        const ang = (k * Math.PI) / 2 + Math.PI / 4;
-        const botPt = new THREE.Vector3(Math.cos(ang) * 20, Math.sin(ang) * 20, 12);
-        const topPt = new THREE.Vector3(Math.cos(ang) * 9.5, Math.sin(ang) * 9.5, deckZ);
-        group.add(createStrut(botPt, topPt, 2.8, 1.5, titaniumMat, 6));
-
-        const stripBot = new THREE.Vector3(Math.cos(ang) * 21.8, Math.sin(ang) * 21.8, 18);
-        const stripTop = new THREE.Vector3(Math.cos(ang) * 10.6, Math.sin(ang) * 10.6, deckZ - 6);
-        group.add(createStrut(stripBot, stripTop, 1.1, 0.7, glowMat, 5));
-      }
-
-      // 2 floating titanium stabilization collar rings along the monolith
-      for (const frac of [0.38, 0.68]) {
-        const cz = deckZ * frac;
-        const r = 21 * (1 - frac * 0.45);
-        const collarGeo = new THREE.TorusGeometry(r, 2.2, 8, 24);
-        const collar = new THREE.Mesh(collarGeo, titaniumMat);
-        collar.position.z = cz;
-        group.add(collar);
-      }
-    } else if (tower.structureType === 'guyed') {
-      // TENSIONED SKY-NEEDLE: ultra-slender precision titanium needle + glowing tension stays + anchor pylons
-      const needleGeo = new THREE.CylinderGeometry(4.5, 10.5, deckZ, 12);
-      needleGeo.rotateX(Math.PI / 2);
-      const needle = new THREE.Mesh(needleGeo, titaniumMat);
-      needle.position.z = deckZ * 0.5 + 8;
-      group.add(needle);
-
-      // Luminous inner core sleeve
-      const sleeveGeo = new THREE.CylinderGeometry(5.6, 5.6, deckZ * 0.65, 12);
-      sleeveGeo.rotateX(Math.PI / 2);
-      const sleeve = new THREE.Mesh(sleeveGeo, softGlowMat);
-      sleeve.position.z = deckZ * 0.55;
-      group.add(sleeve);
-
-      // Gyro-collar rings
-      for (const frac of [0.42, 0.76]) {
-        const cz = deckZ * frac;
-        const ringGeo = new THREE.TorusGeometry(14, 1.8, 8, 24);
-        const ring = new THREE.Mesh(ringGeo, darkAlloyMat);
-        ring.position.z = cz;
-        group.add(ring);
-
-        const glowRingGeo = new THREE.TorusGeometry(15.2, 0.9, 6, 24);
-        const glowRing = new THREE.Mesh(glowRingGeo, glowMat);
-        glowRing.position.z = cz;
-        group.add(glowRing);
-      }
-
-      // 3 anchor pylons + dual-tier tension stays
-      const anchorDist = mastH * 0.44;
-      const stayMat = new THREE.LineBasicMaterial({
-        color: primaryAccent,
-        transparent: true,
-        opacity: 0.55 * opacityScale,
-      });
-      for (let k = 0; k < 3; k++) {
-        const ang = (k * 120 * Math.PI) / 180;
-        const ax = Math.cos(ang) * anchorDist;
-        const ay = Math.sin(ang) * anchorDist;
-
-        const pylonGeo = new THREE.CylinderGeometry(4, 7, 14, 6);
-        pylonGeo.rotateX(Math.PI / 2);
-        const pylon = new THREE.Mesh(pylonGeo, darkAlloyMat);
-        pylon.position.set(ax, ay, 7);
-        group.add(pylon);
-
-        for (const frac of [0.42, 0.76]) {
-          const pts = [
-            new THREE.Vector3(Math.cos(ang) * 14, Math.sin(ang) * 14, deckZ * frac),
-            new THREE.Vector3(ax, ay, 11),
-          ];
-          group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), stayMat));
-        }
-      }
-    } else {
-      // EXO-TRUSS SPIRE (default 'lattice'):
-      // 4 real 3D swept titanium exoskeleton legs + diagonal cross-bracing + luminous photonic spine
-      const tiers = 4;
-      const zStart = 14;
-      const tierSpan = (deckZ - zStart) / tiers;
-      const legRadiusAt = (t: number) => 24 * Math.pow(1 - t * 0.56, 1.05);
-
-      // Luminous internal photonic fiber conduit running up the spine
-      const spineGeo = new THREE.CylinderGeometry(2.6, 4.4, deckZ - 10, 12);
-      spineGeo.rotateX(Math.PI / 2);
-      const spine = new THREE.Mesh(spineGeo, glowMat);
-      spine.position.z = (deckZ + 10) * 0.5;
-      group.add(spine);
-
-      // Translucent outer energy sheath around the photonic core
-      const sheathGeo = new THREE.CylinderGeometry(4.8, 7.2, deckZ - 16, 12);
-      sheathGeo.rotateX(Math.PI / 2);
-      const sheath = new THREE.Mesh(sheathGeo, softGlowMat);
-      sheath.position.z = (deckZ + 10) * 0.5;
-      group.add(sheath);
-
-      for (let tier = 0; tier < tiers; tier++) {
-        const t0 = tier / tiers;
-        const t1 = (tier + 1) / tiers;
-        const z0 = zStart + tier * tierSpan;
-        const z1 = zStart + (tier + 1) * tierSpan;
-        const r0 = legRadiusAt(t0);
-        const r1 = legRadiusAt(t1);
-
-        const pts0: THREE.Vector3[] = [];
-        const pts1: THREE.Vector3[] = [];
-        for (let k = 0; k < 4; k++) {
-          const ang = (k * Math.PI) / 2 + Math.PI / 4;
-          pts0.push(new THREE.Vector3(Math.cos(ang) * r0, Math.sin(ang) * r0, z0));
-          pts1.push(new THREE.Vector3(Math.cos(ang) * r1, Math.sin(ang) * r1, z1));
-        }
-
-        for (let k = 0; k < 4; k++) {
-          const next = (k + 1) % 4;
-          // Heavy brushed titanium corner leg
-          group.add(createStrut(pts0[k], pts1[k], 3.1 - t0 * 1.1, 3.1 - t1 * 1.1, titaniumMat, 6));
-          // Dark alloy horizontal ring beam
-          group.add(createStrut(pts1[k], pts1[next], 1.7, 1.7, darkAlloyMat, 5));
-          // Sleek diagonal X-brace struts
-          group.add(createStrut(pts0[k], pts1[next], 1.15, 1.15, darkAlloyMat, 4));
-          group.add(createStrut(pts0[next], pts1[k], 1.15, 1.15, darkAlloyMat, 4));
-        }
-
-        // Sculpted hexagonal equipment collar ring at mid-mast & upper-mast
-        if (tier === 1 || tier === 2) {
-          const collarGeo = new THREE.TorusGeometry(r1 * 1.06, 1.5, 6, 4);
-          collarGeo.rotateZ(Math.PI / 4);
-          const collar = new THREE.Mesh(collarGeo, glowMat);
-          collar.position.z = z1;
-          group.add(collar);
-        }
-      }
-    }
-
-    // 3. CANTILEVERED SKY-DECK & PHASED-ARRAY SECTOR BLADES
-    const deckGeo = new THREE.CylinderGeometry(24, 18, 7, 6);
-    deckGeo.rotateX(Math.PI / 2);
-    const deck = new THREE.Mesh(deckGeo, darkAlloyMat);
-    deck.position.z = deckZ;
-    group.add(deck);
-
-    const deckRimGeo = new THREE.TorusGeometry(24.5, 1.4, 8, 6);
-    const deckRim = new THREE.Mesh(deckRimGeo, glowMat);
-    deckRim.position.z = deckZ + 1.5;
-    group.add(deckRim);
-
-    // Sculpted Phased-Array 5G/LTE Sector Blades mounted on cantilevered arms
-    const enabledSectors = tower.sectors.filter((s) => s.enabled);
-    if (enabledSectors.length > 0) {
-      const bladeBodyGeo = new THREE.BoxGeometry(11, 5.5, 30);
-      const emitterFaceGeo = new THREE.BoxGeometry(7.2, 1.2, 24);
-      const bladeBodyMat = new THREE.MeshStandardMaterial({
-        color: isLight ? 0x1e293b : 0x0f1a26,
-        metalness: 0.78,
-        roughness: 0.25,
-        transparent: dimmed,
-        opacity: opacityScale,
-      });
-      const bladeBezelMat = new THREE.MeshStandardMaterial({
-        color: 0xe2e8f0,
-        metalness: 0.9,
-        roughness: 0.2,
-        transparent: dimmed,
-        opacity: opacityScale,
-      });
-
-      for (const sec of enabledSectors) {
-        const azRad = (sec.azimuthDeg * Math.PI) / 180;
-        const offsetR = 27;
-        const px = Math.sin(azRad) * offsetR;
-        const py = Math.cos(azRad) * offsetR;
-
-        // Cantilever mounting boom from deck to blade
-        group.add(
-          createStrut(
-            new THREE.Vector3(Math.sin(azRad) * 14, Math.cos(azRad) * 14, deckZ + 3),
-            new THREE.Vector3(px, py, deckZ + 8),
-            1.6,
-            1.4,
-            titaniumMat,
-            5
-          )
-        );
-
-        const panelHolder = new THREE.Group();
-        panelHolder.position.set(px, py, deckZ + 10);
-        panelHolder.rotation.order = 'ZYX';
-        panelHolder.rotation.z = -azRad;
-        panelHolder.rotation.x = -(sec.mechanicalTiltDeg * Math.PI) / 180;
-
-        // Main carbon-alloy housing
-        const body = new THREE.Mesh(bladeBodyGeo, bladeBodyMat);
-        panelHolder.add(body);
-
-        // Brushed titanium top & bottom aero caps
-        const capGeo = new THREE.BoxGeometry(12, 6.2, 2.6);
-        const capTop = new THREE.Mesh(capGeo, bladeBezelMat);
-        capTop.position.z = 15.5;
-        const capBot = new THREE.Mesh(capGeo, bladeBezelMat);
-        capBot.position.z = -15.5;
-        panelHolder.add(capTop, capBot);
-
-        // Luminous phased-array emitter face (pointing outward along local +Y)
-        const emitter = new THREE.Mesh(emitterFaceGeo, glowMat);
-        emitter.position.y = 2.9;
-        panelHolder.add(emitter);
-
-        group.add(panelHolder);
-      }
-    }
-
-    // 4. PHOTONIC CROWN HALO + LIGHTNING FINIAL + PULSING BEACON
-    const crownBaseZ = deckZ + 22;
-
-    // Upper tapered chrome finial needle
-    const finialGeo = new THREE.CylinderGeometry(0.9, 4.2, 34, 8);
-    finialGeo.rotateX(Math.PI / 2);
-    const finial = new THREE.Mesh(finialGeo, titaniumMat);
-    finial.position.z = deckZ + 22;
-    group.add(finial);
-
-    // Double concentric floating halo rings around the crown
-    const outerHaloGeo = new THREE.TorusGeometry(20, 1.3, 8, 32);
-    const outerHalo = new THREE.Mesh(outerHaloGeo, glowMat);
-    outerHalo.position.z = crownBaseZ;
-    group.add(outerHalo);
-
-    const innerHaloGeo = new THREE.TorusGeometry(12.5, 1.1, 8, 24);
-    const innerHalo = new THREE.Mesh(innerHaloGeo, titaniumMat);
-    innerHalo.position.z = crownBaseZ + 6;
-    group.add(innerHalo);
-
-    // Crystalline aviation beacon orb + soft glowing aura shell
-    const beaconCoreGeo = new THREE.OctahedronGeometry(6.8, 1);
-    const beaconCoreMat = new THREE.MeshBasicMaterial({
-      color: secondaryAccent,
-      transparent: dimmed,
-      opacity: opacityScale,
-    });
-    const beaconCore = new THREE.Mesh(beaconCoreGeo, beaconCoreMat);
-    beaconCore.position.z = deckZ + 40;
-    group.add(beaconCore);
-
-    const beaconAuraGeo = new THREE.SphereGeometry(16, 18, 18);
-    const beaconAuraMat = new THREE.MeshBasicMaterial({
-      color: primaryAccent,
-      transparent: true,
-      opacity: (isSelected ? 0.38 : 0.24) * opacityScale,
-      depthWrite: false,
-    });
-    const beaconAura = new THREE.Mesh(beaconAuraGeo, beaconAuraMat);
-    beaconAura.position.z = deckZ + 40;
-    group.add(beaconAura);
-
-    // Subtle tapered zenith beacon plume so ridge spires read monumentally on the eye-level horizon
-    if (!dimmed) {
-      const plumeH = isSelected ? 115 : 78;
-      const plumeGeo = new THREE.CylinderGeometry(0.4, isSelected ? 7.5 : 5.5, plumeH, 12, 1, true);
-      plumeGeo.rotateX(Math.PI / 2);
-      const plumeMat = new THREE.MeshBasicMaterial({
-        color: primaryAccent,
-        transparent: true,
-        opacity: isSelected ? 0.18 : 0.11,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const plume = new THREE.Mesh(plumeGeo, plumeMat);
-      plume.position.z = deckZ + 40 + plumeH * 0.5;
-      group.add(plume);
-    }
-
-    if (!dimmed) {
-      this.beaconGlows.push({
-        mat: beaconAuraMat,
-        baseOpacity: isSelected ? 0.34 : 0.22,
-        phase: index * 2.1,
-      });
-    }
-
-    this.towerGroup.add(group);
-    this.towerGroupsById.set(tower.id, group);
   }
 
   /**

@@ -229,9 +229,9 @@ export function LeftPanel() {
                 value={selectedTower.structureType}
                 onChange={(v) => updateTower(selectedTower.id, { structureType: v })}
                 options={[
-                  { value: 'lattice', label: 'Exo-Truss' },
-                  { value: 'monopole', label: 'Monolith' },
-                  { value: 'guyed', label: 'Sky-Needle' },
+                  { value: 'lattice', label: 'Lattice' },
+                  { value: 'monopole', label: 'Monopole' },
+                  { value: 'guyed', label: 'Guyed mast' },
                 ]}
               />
             </div>
