@@ -568,7 +568,11 @@ export function MapViewport() {
       pitchWithRotate: true,
       boxZoom: false,
       keyboard: false,
-      attributionControl: { compact: true },
+      // The studio credit sits with the data credits, behind the same (i) button.
+      attributionControl: {
+        compact: true,
+        customAttribution: '<a href="https://masba.tech" target="_blank" rel="noopener">Made by masba.tech</a>',
+      },
       canvasContextAttributes: {
         antialias: true,
         preserveDrawingBuffer: false,

@@ -509,6 +509,13 @@ dialog.rf-modal::backdrop {
   color: var(--ink-secondary) !important;
 }
 
+/* MapLibre colours credit links near-black; on the dark glass they take the credits' own colour */
+.maplibregl-ctrl-attrib.maplibregl-compact a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 [data-theme="dark"] .maplibregl-ctrl-attrib-button {
   filter: invert(0.88);
 }
