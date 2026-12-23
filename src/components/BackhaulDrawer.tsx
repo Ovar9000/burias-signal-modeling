@@ -7,6 +7,7 @@ import type { BackhaulLinkAnalysis, FeedNode, RainConditionId, TowerFeed } from 
 import { describeFeed, FEED_STATUS, formatKm, formatSpeed, shortTowerName } from '../ui/feedText';
 import { PathProfile } from './PathProfile';
 import { AccordionSection, GlassSelect, HairlineSlider, SegmentedControl } from './ui/Controls';
+import { useSheet } from './ui/Sheet';
 
 const NODE_ICON = { source: Mountain, existing: House, relay: Router, tower: RadioTower } as const;
 
@@ -29,6 +30,8 @@ export function BackhaulDrawer() {
   const showFeedPath = useSimStore((s) => s.showFeedPath);
   const updateTower = useSimStore((s) => s.updateTower);
 
+  const { sheet, handle } = useSheet<HTMLElement>(() => setOpen(false));
+
   if (!open) return null;
 
   const tower = towers.find((t) => t.id === selectedTowerId) ?? towers[0];
@@ -38,11 +41,12 @@ export function BackhaulDrawer() {
 
   return (
     <section
+      {...sheet}
       aria-label="Where the signal comes from"
-      className="panel-enter no-print fixed top-[70px] left-4 z-25 w-[408px] max-h-[calc(100vh-146px)] min-[1440px]:max-h-[calc(100vh-86px)] max-md:top-auto max-md:bottom-[76px] max-md:right-4 max-md:w-auto max-md:max-h-[56vh] instrument-surface-strong overflow-hidden flex flex-col"
+      className="panel-enter panel-sheet no-print fixed top-[70px] left-4 z-25 w-[408px] max-h-[calc(100dvh-146px)] min-[1440px]:max-h-[calc(100dvh-86px)] instrument-surface-strong overflow-hidden flex flex-col"
       style={{ '--enter-x': '-14px' } as React.CSSProperties}
     >
-      <header className="px-5 pt-4 pb-3 space-y-3 shrink-0 border-b border-[var(--glass-border)]">
+      <header {...handle} className="sheet-handle px-5 pt-4 pb-3 space-y-3 shrink-0 border-b border-[var(--glass-border)]">
         <div className="flex items-center justify-between">
           <h2 className="chart-title text-[16px] font-semibold">Where the signal comes from</h2>
           <button

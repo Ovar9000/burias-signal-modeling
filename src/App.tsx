@@ -85,7 +85,7 @@ export function App() {
   }, []);
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden">
+    <main className="relative h-full w-full overflow-hidden">
       <MapViewport />
       <FloatingHud />
       <StatusBanner />

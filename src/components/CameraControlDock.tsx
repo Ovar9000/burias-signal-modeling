@@ -27,6 +27,8 @@ export function CameraControlDock({
 }: CameraControlDockProps) {
   const stopHoldRef = useRef<(() => void) | null>(null);
   const holdTimerRef = useRef<number | null>(null);
+  // On a phone the open sheet leaves no room for these; two fingers do the same
+  const sheetOpen = useSimStore((s) => s.inspectorPanel !== 'none' || s.backhaulOpen);
 
   // Interactive drag-to-orbit directly on the Compass rose
   const onCompassPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -155,12 +157,12 @@ export function CameraControlDock({
   });
 
   const btnBase =
-    'w-9 h-8 flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] active:scale-95 spatial-transition select-none';
+    'w-9 h-8 short:h-11 phone:h-11 flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--glass-surface-hover)] active:scale-95 spatial-transition select-none';
 
   return (
     <div
       aria-label="3D map camera controls"
-      className="no-print fixed right-4 bottom-[54px] z-25 instrument-surface flex flex-col overflow-hidden divide-y divide-[var(--glass-border)]"
+      className={`camera-dock no-print fixed right-4 bottom-[54px] z-25 instrument-surface ${sheetOpen ? 'phone:hidden ' : ''}flex flex-col overflow-hidden divide-y divide-[var(--glass-border)]`}
     >
       {/* Interactive Compass: click to align North (keeps 3D tilt), drag to orbit & tilt */}
       <button
@@ -178,8 +180,7 @@ export function CameraControlDock({
       >
         <svg
           ref={compassNeedleRef}
-          width="20"
-          height="20"
+          className="w-5 h-5 pointer-coarse:w-6 pointer-coarse:h-6"
           viewBox="0 0 24 24"
           fill="none"
           aria-hidden="true"
@@ -217,7 +218,7 @@ export function CameraControlDock({
       >
         <span
           ref={tiltBadgeRef}
-          className="text-[11px] font-semibold tracking-tight text-[var(--ink-primary)]"
+          className="text-[11px] pointer-coarse:text-[13px] font-semibold tracking-tight text-[var(--ink-primary)]"
         >
           3D
         </span>
@@ -229,9 +230,9 @@ export function CameraControlDock({
         aria-label="Zoom in"
         title="Zoom in (click or hold, shortcut: +)"
         {...makeZoomHandlers(1)}
-        className={`${btnBase} cursor-pointer`}
+        className={`${btnBase} cursor-pointer short:hidden`}
       >
-        <Plus className="w-3.5 h-3.5" />
+        <Plus className="w-3.5 h-3.5 pointer-coarse:w-5 pointer-coarse:h-5" />
       </button>
 
       {/* Smooth Zoom Out */}
@@ -240,9 +241,9 @@ export function CameraControlDock({
         aria-label="Zoom out"
         title="Zoom out (click or hold, shortcut: -)"
         {...makeZoomHandlers(-1)}
-        className={`${btnBase} cursor-pointer`}
+        className={`${btnBase} cursor-pointer short:hidden`}
       >
-        <Minus className="w-3.5 h-3.5" />
+        <Minus className="w-3.5 h-3.5 pointer-coarse:w-5 pointer-coarse:h-5" />
       </button>
     </div>
   );

@@ -58,7 +58,7 @@ function Scorecard({ served }: { served: PopulationServed }) {
   return (
     <aside
       aria-label="Signal coverage summary"
-      className="panel-enter no-print fixed top-[70px] right-4 z-24 w-[284px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-280px)] instrument-surface flex flex-col overflow-hidden max-md:hidden"
+      className="panel-enter no-print fixed top-[70px] right-4 z-24 w-[284px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-280px)] pointer-coarse:max-h-[calc(100dvh-318px)] instrument-surface flex flex-col overflow-hidden phone:hidden short:hidden"
       style={{ '--enter-x': '14px' } as React.CSSProperties}
     >
       <div className="px-5 pt-5 pb-4 shrink-0">

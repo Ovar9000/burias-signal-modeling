@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { useSimStore } from '../store/useSimStore';
+import { isTouch } from '../ui/phoneLayout';
 import { SIGNAL_LEVELS } from '../ui/signalLevels';
 
 /**
@@ -13,6 +14,7 @@ export function HelpGuide() {
   if (!helpOpen) return null;
 
   const close = () => setHelpOpen(false);
+  const touch = isTouch();
 
   return (
     <div
@@ -24,7 +26,7 @@ export function HelpGuide() {
         aria-modal="true"
         aria-labelledby="help-title"
         onClick={(e) => e.stopPropagation()}
-        className="panel-enter instrument-surface-strong w-[500px] max-w-full max-h-[calc(100vh-32px)] overflow-y-auto rf-scroll p-6 text-[13px] leading-relaxed text-[var(--ink-secondary)]"
+        className="panel-enter instrument-surface-strong w-[500px] max-w-full max-h-[calc(100dvh-32px)] overflow-y-auto rf-scroll p-6 text-[13px] leading-relaxed text-[var(--ink-secondary)]"
       >
         <div className="flex items-start justify-between gap-3">
           <h2 id="help-title" className="chart-title text-[20px] font-semibold text-[var(--ink-primary)]">
@@ -58,8 +60,17 @@ export function HelpGuide() {
             </div>
           </Step>
           <Step n={2} title="The tall towers are proposed, not built">
-            Drag any labelled pin to move a tower and watch coverage update live. Click a pin to change
-            its height or radio band. Use <em>Add tower</em> at the top to test another ridge.
+            {touch ? (
+              <>
+                Tap a tower's label to change its height or radio band. To move it, hold the label until it
+                lifts, then drag. Use <em>Add tower</em> to test another ridge.
+              </>
+            ) : (
+              <>
+                Drag any labelled pin to move a tower and watch coverage update live. Click a pin to change
+                its height or radio band. Use <em>Add tower</em> at the top to test another ridge.
+              </>
+            )}
           </Step>
           <Step n={3} title="Moving light shows where the signal comes from">
             Every tower needs a dish beam that traces back to the mainland, with no hill in the way. Open{' '}
@@ -71,11 +82,20 @@ export function HelpGuide() {
             people in each barangay with usable signal.
           </Step>
           <Step n={5} title="Move smoothly in 3D">
-            Drag to pan, or hold <em>Right-click</em>, <em>Middle-click</em>, or <em>Shift+drag</em> to
-            orbit and tilt. Scroll to zoom (<em>Shift+scroll</em> tilts), or use the compass &amp;{' '}
-            <em>3D</em> controls at the bottom-right. Keyboard: <em>W/A/S/D</em> or arrow keys glide,{' '}
-            <em>Q/Z</em> orbit, <em>R/F</em> tilt, <em>T</em> toggles 2D/3D, <em>N</em> faces North, and{' '}
-            <em>E</em> jumps to eye level.
+            {touch ? (
+              <>
+                One finger moves the map. Pinch to zoom, twist two fingers to turn, and slide two fingers up
+                or down to tilt. With one thumb: drag the compass to turn and tilt, or tap it to face North.
+              </>
+            ) : (
+              <>
+                Drag to pan, or hold <em>Right-click</em>, <em>Middle-click</em>, or <em>Shift+drag</em> to
+                orbit and tilt. Scroll to zoom (<em>Shift+scroll</em> tilts), or use the compass &amp;{' '}
+                <em>3D</em> controls at the bottom-right. Keyboard: <em>W/A/S/D</em> or arrow keys glide,{' '}
+                <em>Q/Z</em> orbit, <em>R/F</em> tilt, <em>T</em> toggles 2D/3D, <em>N</em> faces North, and{' '}
+                <em>E</em> jumps to eye level.
+              </>
+            )}
           </Step>
         </ol>
 
