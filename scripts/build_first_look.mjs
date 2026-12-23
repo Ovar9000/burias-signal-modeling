@@ -4,6 +4,7 @@
  *   public/data/first-look.webp        the island (ground, signal colours, shading) as one map layer
  *   public/data/poster-landscape.webp  the opening view, for computers
  *   public/data/poster-portrait.webp   the opening view, for phones
+ *   src/poster/tiny-*.webp             tiny copies of both, built into index.html itself
  *
  * Run `npm run data:firstlook` after changing the starting towers, the signal model, the colours or
  * the opening camera; otherwise the old picture flashes by before the live map replaces it.
@@ -17,17 +18,22 @@ import { launchChrome, startStaticServer } from './bench/cdpProbe.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'public', 'data');
+const TINY_OUT = path.join(ROOT, 'src', 'poster');
 
 const GROUND = { width: 1300, height: 1075, quality: 0.8 };
 const POSTERS = [
-  { file: 'poster-landscape.webp', width: 1600, height: 900, dpr: 1, quality: 0.62 },
-  { file: 'poster-portrait.webp', width: 430, height: 932, dpr: 1.6, quality: 0.62 },
+  { file: 'poster-landscape.webp', width: 1600, height: 900, dpr: 1, quality: 0.62, tiny: 'tiny-landscape.webp' },
+  { file: 'poster-portrait.webp', width: 430, height: 932, dpr: 1.6, quality: 0.62, tiny: 'tiny-portrait.webp' },
 ];
+/** Both tiny copies travel inside the page, which should stay under the ~14 KB a server sends at first. */
+const TINY = { pixels: 50_000, blur: 1.1, quality: 0.5, maxBytes: 4096 };
 
-function save(file, dataUrl) {
+function save(file, dataUrl, { dir = OUT, maxBytes = Infinity } = {}) {
   if (!dataUrl?.startsWith('data:image/webp')) throw new Error(`No picture for ${file}`);
   const bytes = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
-  fs.writeFileSync(path.join(OUT, file), bytes);
+  if (bytes.length > maxBytes) throw new Error(`${file} is ${bytes.length} bytes, more than ${maxBytes}: lower TINY.quality`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, file), bytes);
   console.log(`${file}: ${(bytes.length / 1024).toFixed(0)} KB`);
 }
 
@@ -70,17 +76,28 @@ const server = await startStaticServer(path.join(ROOT, 'dist'));
 const url = `${server.url}/?capture&quality=high`;
 
 try {
-  for (const [i, poster] of POSTERS.entries()) {
+  const photograph = async (poster, i) => {
     const chrome = await openApp(url, poster, 9261 + i);
     try {
-      save(
-        poster.file,
-        await chrome.cdp.eval(`new Promise((resolve) => {
-          const { map } = window.__BURIAS_CAPTURE__;
-          map.once('render', () => resolve(map.getCanvas().toDataURL('image/webp', ${poster.quality})));
-          map.triggerRepaint();
-        })`)
-      );
+      const [full, tiny] = await chrome.cdp.eval(`new Promise((resolve) => {
+        const { map } = window.__BURIAS_CAPTURE__;
+        map.once('render', () => {
+          const view = map.getCanvas();
+          const c = document.createElement('canvas');
+          const scale = Math.sqrt(${TINY.pixels} / (view.width * view.height));
+          c.width = Math.round(view.width * scale);
+          c.height = Math.round(view.height * scale);
+          const g = c.getContext('2d');
+          g.imageSmoothingQuality = 'high';
+          // Thin roads would turn into rows of dots when this is stretched over the whole screen
+          g.filter = 'blur(${TINY.blur}px)';
+          g.drawImage(view, 0, 0, c.width, c.height);
+          resolve([view.toDataURL('image/webp', ${poster.quality}), c.toDataURL('image/webp', ${TINY.quality})]);
+        });
+        map.triggerRepaint();
+      })`);
+      save(poster.file, full);
+      save(poster.tiny, tiny, { dir: TINY_OUT, maxBytes: TINY.maxBytes });
       if (i === 0) {
         save(
           'first-look.webp',
@@ -103,7 +120,8 @@ try {
     } finally {
       await chrome.close();
     }
-  }
+  };
+  await Promise.all(POSTERS.map(photograph));
 } finally {
   server.close?.();
 }
