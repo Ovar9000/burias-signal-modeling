@@ -85,7 +85,7 @@ export function App() {
   }, []);
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[var(--canvas-bg)]">
+    <main className="relative h-screen w-screen overflow-hidden">
       <MapViewport />
       <FloatingHud />
       <StatusBanner />

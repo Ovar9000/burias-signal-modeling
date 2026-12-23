@@ -1,10 +1,13 @@
 import { siteBusyHourCapacity } from '../rf/servedPopulation';
 import type { ProposedTower, SiteService, TowerFeed } from '../types/rf';
 
+// Made once: building a formatter for every number is slow on weak devices
+const wholeNumber = new Intl.NumberFormat('en-US');
+
 /** Model figures, so shown to the nearest ten. */
 export function formatPeople(n: number): string {
   const r = n >= 100 ? Math.round(n / 10) * 10 : Math.round(n);
-  return r.toLocaleString('en-US');
+  return wholeNumber.format(r);
 }
 
 const listNames = (names: string[]) =>
@@ -44,7 +47,7 @@ export function describeBusyHour(
     return 'Its dish connection is blocked, so it cannot carry traffic until given a clear path.';
   }
   const room = Math.max(50, Math.round(cap.effectivePeople / 50) * 50);
-  const roomText = room.toLocaleString('en-US');
+  const roomText = wholeNumber.format(room);
   if (cap.bottleneck === 'ok') {
     return `At the signal levels here, it has busy-hour room for about ${roomText} people, enough for everyone it serves.`;
   }

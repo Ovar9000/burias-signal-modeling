@@ -5,15 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
     <title>Burias signal atlas</title>
-    <!-- Preload critical visual DEM, pre-baked initial RF grid, and vector overlays in parallel with JS -->
-    <link rel="preload" href="/data/burias-dem-visual.bdem" as="fetch" crossorigin />
-    <link rel="preload" href="/data/burias-initial-rf.brf" as="fetch" crossorigin />
-    <link rel="preload" href="/data/burias-contours.json" as="fetch" crossorigin />
-    <link rel="preload" href="/data/burias-barangays.geojson" as="fetch" crossorigin />
-    <link rel="preload" href="/data/burias-roads.geojson" as="fetch" crossorigin />
+    <!-- The island in one small picture: the map shows it first and swaps in the live layers when they are ready -->
+    <link rel="preload" href="/data/first-look.webp" as="fetch" type="image/webp" fetchpriority="low" crossorigin />
+    <!-- A still picture of the opening view, on screen before any script has run (scripts/build_first_look.mjs) -->
+    <style>
+      html { background: #08131c; }
+      #poster { position: fixed; inset: 0; z-index: 0; overflow: hidden; background: #08131c; transition: opacity 0.4s ease-out; }
+      #poster.is-done { opacity: 0; }
+      #poster img { position: absolute; left: 50%; top: 50%; width: max(100vw, 1600px); height: max(100vh, 900px); transform: translate(-50%, -50%); object-fit: cover; }
+      @media (orientation: portrait) { #poster img { width: max(100vw, 430px); height: max(100vh, 932px); } }
+    </style>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Early-boot pipeline: hits document preload cache at t~3ms & decodes BDEM/BRF off-main-thread while JS parses -->
+    <!-- Early-boot pipeline: fetches the elevation and signal data behind the scripts and decodes both off the main thread -->
     <script>
       (() => {
         if (typeof Worker === 'undefined' || typeof DecompressionStream === 'undefined') return;
@@ -86,7 +90,8 @@
           if (resolve) { pending.delete(ev.data.id); resolve(ev.data.data); }
         };
         const fetchDecode = (url, kind) =>
-          fetch(url, { mode: 'cors', credentials: 'same-origin' })
+          // Low priority: these must not slow down the scripts that put the first picture on screen
+          fetch(url, { mode: 'cors', credentials: 'same-origin', priority: 'low' })
             .then((r) => (r.ok ? r.arrayBuffer() : null))
             .then((buf) => {
               if (!buf || buf.byteLength < 64) return null;
@@ -97,16 +102,9 @@
               });
             })
             .catch(() => null);
-        const fetchJson = (url) =>
-          fetch(url, { mode: 'cors', credentials: 'same-origin' })
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null);
         window.__BURIAS_BOOT__ = {
           visualDem: fetchDecode('/data/burias-dem-visual.bdem', 'bdem'),
           initialRf: fetchDecode('/data/burias-initial-rf.brf', 'brf'),
-          contours: fetchJson('/data/burias-contours.json'),
-          barangays: fetchJson('/data/burias-barangays.geojson'),
-          roads: fetchJson('/data/burias-roads.geojson'),
           decodeBdem: (url) => fetchDecode(url, 'bdem'),
         };
       })();
@@ -126,6 +124,12 @@
     </noscript>
   </head>
   <body class="antialiased">
+    <div id="poster" aria-hidden="true">
+      <picture>
+        <source media="(orientation: portrait)" srcset="/data/poster-portrait.webp" type="image/webp" />
+        <img src="/data/poster-landscape.webp" alt="" fetchpriority="high" />
+      </picture>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

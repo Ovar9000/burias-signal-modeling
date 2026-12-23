@@ -17,12 +17,15 @@
 
 import { RSRP_TIERS } from '../rf/constants';
 import type { DemBounds, DemGrid } from '../rf/demLoader';
+import { takeGpuProbe } from '../perf/gpuProbe';
 import type { TerrainLook } from './terrainVisuals';
 
 type Theme = 'dark' | 'light';
 
 const FULLSCREEN_VERT = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 const vec2 POS[4] = vec2[4](
   vec2(-1.0, -1.0),
   vec2( 1.0, -1.0),
@@ -39,6 +42,8 @@ void main() {
 
 const BINOMIAL_BLUR_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uSrc;
 uniform ivec2 uSize;
 uniform ivec2 uDir;
@@ -54,6 +59,8 @@ void main() {
 
 const BOX_BLUR4_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uSrc;
 uniform ivec2 uSize;
 uniform ivec2 uDir;
@@ -71,6 +78,8 @@ void main() {
 
 const DOWNSAMPLE2_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uSrc;
 uniform ivec2 uSrcSize;
 out vec4 fragColor;
@@ -91,6 +100,8 @@ void main() {
 
 const SHADE_FIELD_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uRaw;
 uniform sampler2D uElev;
 uniform sampler2D uBroad;
@@ -176,6 +187,8 @@ void main() {
 
 const CAST_SHADOW_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uRaw;
 uniform sampler2D uElev;
 uniform float uDrop;
@@ -206,6 +219,8 @@ void main() {
 
 const JFA_INIT_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uRaw;
 uniform ivec2 uRawSize;
 out vec4 fragColor;
@@ -227,6 +242,8 @@ void main() {
 
 const JFA_STEP_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uSeed;
 uniform ivec2 uSize;
 uniform int uStep;
@@ -256,6 +273,8 @@ void main() {
 
 const PACK_FIELDB_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uRaw;
 uniform sampler2D uElev;
 uniform sampler2D uCastSoft;
@@ -317,6 +336,8 @@ void main() {
 
 const RENDER_BASE_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uFieldA; // (shade, slope, lowSun, relief)
 uniform sampler2D uFieldB; // (elev, castSoft, seaDistM, shoreDistM_or_0_if_sea)
 uniform ivec2 uSize;
@@ -443,6 +464,8 @@ void main() {
 
 const RENDER_SHADING_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uFieldA; // (shade, slope, lowSun, relief)
 uniform sampler2D uFieldB; // (elev, castSoft, seaDistM, shoreDistM)
 uniform ivec2 uSize;
@@ -494,6 +517,8 @@ void main() {
 
 const RENDER_SIGNAL_TINT_FRAG = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 uniform sampler2D uFieldB;      // w > 0 means land
 uniform sampler2D uRsrpTex;     // R32F (gridW x gridH), row 0 = north
 uniform ivec2 uFieldSize;
@@ -782,23 +807,19 @@ export class GpuTerrainRenderer {
   private beforeW = 0;
   private beforeH = 0;
 
+  /** Set once anything goes wrong on the graphics chip. The caller then falls back to the CPU painter. */
+  private broken = false;
+
   static create(): GpuTerrainRenderer | null {
     try {
-      const glCanvas = document.createElement('canvas');
-      glCanvas.width = 4;
-      glCanvas.height = 4;
-      const gl = glCanvas.getContext('webgl2', {
-        alpha: true,
-        premultipliedAlpha: true,
-        antialias: false,
-        depth: false,
-        stencil: false,
-        preserveDrawingBuffer: true,
-      });
-      if (!gl) return null;
-      // Require float color buffer rendering for intermediate elevation/field passes
-      const extFloat = gl.getExtension('EXT_color_buffer_float');
-      if (!extFloat) return null;
+      const probe = takeGpuProbe();
+      if (!probe) return null;
+      const { canvas: glCanvas, gl } = probe;
+      // The in-between pictures are half-float. Desktops offer that through the first extension; many
+      // phones, iPhones included, only through the second.
+      if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) {
+        return null;
+      }
       const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
       if (maxTex < 4096) return null;
       return new GpuTerrainRenderer(glCanvas, gl);
@@ -876,10 +897,35 @@ export class GpuTerrainRenderer {
     ] = progs;
   }
 
+  private programs(): WebGLProgram[] {
+    return [
+      this.progBinomial,
+      this.progDownsample2,
+      this.progBox4,
+      this.progShadeField,
+      this.progCastShadow,
+      this.progJfaInit,
+      this.progJfaStep,
+      this.progPackFieldB,
+      this.progRenderBase,
+      this.progRenderShading,
+      this.progRenderTint,
+    ];
+  }
+
   /** Resolve & cache all uniform locations ONCE (zero IPC flushes between draw passes). */
   private ensureUniforms(): void {
     if (this.locReady) return;
     const gl = this.gl;
+    // Asked only here, once the drivers had time to finish in the background: asking earlier makes the
+    // page wait. A program that failed to build would paint nonsense, so give up on all of them.
+    for (const prog of this.programs()) {
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        this.broken = true;
+        console.warn('Terrain painter: a graphics program did not build', gl.getProgramInfoLog(prog));
+        return;
+      }
+    }
     this.locBinomial = {
       uSrc: gl.getUniformLocation(this.progBinomial, 'uSrc'),
       uSize: gl.getUniformLocation(this.progBinomial, 'uSize'),
@@ -1039,10 +1085,13 @@ export class GpuTerrainRenderer {
   /**
    * Build the full GPU TerrainField from a visual DemGrid (zero synchronous IPC stalls between
    * draw passes, half-float R16F/RG16F intermediate buffers for 2x GPU memory bandwidth).
+   * Returns false when this device cannot do it; the caller then uses the CPU painter.
    */
-  prepareField(grid: DemGrid): void {
-    if (this.fieldReady && this.lastDemRef === grid) return;
+  prepareField(grid: DemGrid): boolean {
+    if (this.fieldReady && this.lastDemRef === grid) return true;
     this.ensureUniforms();
+    this.fieldReady = false;
+    if (this.broken || this.gl.isContextLost()) return false;
 
     const gl = this.gl;
     const { width: w, height: h, bounds } = grid;
@@ -1084,6 +1133,19 @@ export class GpuTerrainRenderer {
 
     this.texFieldA = this.createTex(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, w, h);
     this.texFieldB = this.createTex(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, w, h);
+
+    const temporaries = [texRaw, texPing, texElev, texHalfPing, texBroad, texCastSoft, texJfaA, texJfaB];
+    // One check per kind of target: a chip that cannot draw into it would leave the ground black or striped
+    const drawable = [texElev, texJfaA, this.texFieldA].every((tex) => {
+      this.bindFbo(tex, 1, 1);
+      return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    });
+    if (!drawable) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      for (const tex of temporaries) gl.deleteTexture(tex);
+      this.broken = true;
+      return false;
+    }
 
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
@@ -1187,25 +1249,26 @@ export class GpuTerrainRenderer {
 
     // Free all temporary intermediate GPU textures immediately
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.deleteTexture(texRaw);
-    gl.deleteTexture(texPing);
-    gl.deleteTexture(texElev);
-    gl.deleteTexture(texHalfPing);
-    gl.deleteTexture(texBroad);
-    gl.deleteTexture(texCastSoft);
-    gl.deleteTexture(texJfaA);
-    gl.deleteTexture(texJfaB);
+    for (const tex of temporaries) gl.deleteTexture(tex);
 
-    this.fieldReady = true;
+    // Out of memory or a reset part-way leaves half a picture behind
+    this.fieldReady = !gl.isContextLost();
+    return this.fieldReady;
   }
 
   isReady(): boolean {
-    return this.fieldReady;
+    return this.fieldReady && !this.gl.isContextLost();
+  }
+
+  /** Copy the bottom-left w x h of the drawing surface, which may be larger, onto a 2D canvas. */
+  private copyTo(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(this.glCanvas, 0, this.glCanvas.height - h, w, h, 0, 0, w, h);
   }
 
   /** Render ground + sea base colors onto `this.baseCanvas` (~2 ms on GPU). */
   renderBase(look: TerrainLook, theme: Theme, dramatic: boolean): boolean {
-    if (!this.fieldReady || look === 'satellite') return false;
+    if (!this.isReady() || look === 'satellite') return false;
     this.ensureUniforms();
     const gl = this.gl;
     const w = this.width;
@@ -1228,14 +1291,13 @@ export class GpuTerrainRenderer {
     gl.uniform1i(this.locRenderBase.uDramatic, dramatic ? 1 : 0);
     this.drawQuad();
 
-    this.baseCtx.clearRect(0, 0, w, h);
-    this.baseCtx.drawImage(this.glCanvas, 0, 0, w, h);
+    this.copyTo(this.baseCtx, w, h);
     return true;
   }
 
   /** Render sun & valley shading onto `this.shadeCanvas` (~2 ms on GPU). */
   renderShading(look: TerrainLook, theme: Theme, dramatic: boolean): boolean {
-    if (!this.fieldReady) return false;
+    if (!this.isReady()) return false;
     this.ensureUniforms();
     const gl = this.gl;
     const w = this.width;
@@ -1258,8 +1320,7 @@ export class GpuTerrainRenderer {
     gl.uniform1i(this.locRenderShading.uDramatic, dramatic ? 1 : 0);
     this.drawQuad();
 
-    this.shadeCtx.clearRect(0, 0, w, h);
-    this.shadeCtx.drawImage(this.glCanvas, 0, 0, w, h);
+    this.copyTo(this.shadeCtx, w, h);
     return true;
   }
 
@@ -1322,7 +1383,7 @@ export class GpuTerrainRenderer {
     maxWidth?: number;
     outdoorCutoffDbm?: number;
   }): boolean {
-    if (!this.fieldReady) return false;
+    if (!this.isReady()) return false;
     const {
       afterGrid,
       afterW,
@@ -1386,9 +1447,7 @@ export class GpuTerrainRenderer {
     gl.uniform1f(loc.uOutdoorMin, outdoorCutoffDbm);
     this.drawQuad();
 
-    this.tintCtx.clearRect(0, 0, tw, th);
-    const srcY = this.glCanvas.height - th;
-    this.tintCtx.drawImage(this.glCanvas, 0, srcY, tw, th, 0, 0, tw, th);
+    this.copyTo(this.tintCtx, tw, th);
     return true;
   }
 
@@ -1400,17 +1459,9 @@ export class GpuTerrainRenderer {
     if (this.texBeforeRsrp) gl.deleteTexture(this.texBeforeRsrp);
     gl.deleteFramebuffer(this.fbo);
     if (this.vao) gl.deleteVertexArray(this.vao);
-    gl.deleteProgram(this.progBinomial);
-    gl.deleteProgram(this.progDownsample2);
-    gl.deleteProgram(this.progBox4);
-    gl.deleteProgram(this.progShadeField);
-    gl.deleteProgram(this.progCastShadow);
-    gl.deleteProgram(this.progJfaInit);
-    gl.deleteProgram(this.progJfaStep);
-    gl.deleteProgram(this.progPackFieldB);
-    gl.deleteProgram(this.progRenderBase);
-    gl.deleteProgram(this.progRenderShading);
-    gl.deleteProgram(this.progRenderTint);
+    for (const prog of this.programs()) gl.deleteProgram(prog);
+    // Browsers allow only a handful of drawing surfaces at once: give this one back right away
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
     this.fieldReady = false;
   }
 }

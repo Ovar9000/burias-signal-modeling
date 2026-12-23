@@ -12,6 +12,8 @@ import {
 import { RF_BAND_PRESETS } from '../data/presets';
 import { parseTowerImportFile } from '../map/towerImporter';
 import { getSignalResolutionProfile } from '../rf/gpuSolver';
+import type { QualityChoice } from '../perf/quality';
+import { useQualityStore } from '../perf/useQualityStore';
 import { useSimStore, type BasemapStyle } from '../store/useSimStore';
 import type {
   CarrierName,
@@ -33,6 +35,40 @@ import {
   SegmentedControl,
   ToggleRow,
 } from './ui/Controls';
+
+const fieldLabel = 'text-[12.5px] font-medium text-[var(--ink-primary)]';
+const hintText = 'text-[11px] text-[var(--ink-muted)] leading-snug';
+
+const PICTURE_QUALITY_HINTS: Record<QualityChoice, string> = {
+  auto: 'Picked to suit this device. It lowers itself if the map starts to stutter.',
+  smooth: 'A simpler picture that moves more easily and saves battery.',
+  sharp: 'The finest picture. Older computers and phones may stutter.',
+};
+
+function PictureQualityControl() {
+  const choice = useQualityStore((s) => s.choice);
+  const setChoice = useQualityStore((s) => s.setChoice);
+  return (
+    <div className="space-y-1.5">
+      <div className={fieldLabel}>Picture quality</div>
+      <SegmentedControl<QualityChoice>
+        ariaLabel="Picture quality"
+        size="xs"
+        fullWidth
+        value={choice}
+        onChange={setChoice}
+        options={[
+          { value: 'auto', label: 'Auto' },
+          { value: 'smooth', label: 'Smooth' },
+          { value: 'sharp', label: 'Sharp' },
+        ]}
+      />
+      <p className={hintText}>
+        {PICTURE_QUALITY_HINTS[choice]} The signal results are the same either way.
+      </p>
+    </div>
+  );
+}
 
 /**
  * Left instrument drawer:
@@ -135,8 +171,6 @@ export function LeftPanel() {
     setRfEnv({ rainCondition: cond, customRainRateMmHr: rate });
   };
 
-  const fieldLabel = 'text-[12.5px] font-medium text-[var(--ink-primary)]';
-  const hintText = 'text-[11px] text-[var(--ink-muted)] leading-snug';
 
   return (
     <aside
@@ -503,6 +537,8 @@ export function LeftPanel() {
                 ]}
               />
             </div>
+
+            <PictureQualityControl />
 
             <div className="space-y-1.5">
               <div className={fieldLabel}>Signal map detail</div>

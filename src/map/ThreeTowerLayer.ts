@@ -41,6 +41,13 @@ interface SceneSyncPayload {
   uiTheme?: 'dark' | 'light';
 }
 
+/** How much moving detail this device can afford (see src/perf/quality.ts). */
+interface MotionSettings {
+  /** Repaints per second while the map is left alone; 0 keeps it still between movements. */
+  idleFps: number;
+  oceanOctaves: number;
+}
+
 /**
  * Three.js 3D Custom Layer synchronized to MapLibre GL JS v6's projection matrix.
  * Renders authentic aviation-painted red/white existing town lattice towers, next-gen
@@ -72,6 +79,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   private beaconGlows: AnimatedBeaconGlow[] = [];
   private animRafId: number | null = null;
   private lastAnimRepaintMs = 0;
+  private idleFps = 40;
   private reducedMotion = false;
   private towerGroupsById = new Map<string, Group>();
   private lobeGroupsByTowerId = new Map<string, Group>();
@@ -86,7 +94,8 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
 
   private lastPayload: SceneSyncPayload | null = null;
 
-  constructor() {
+  constructor(motion?: MotionSettings) {
+    if (motion) this.setMotion(motion);
     this.originMatrix
       .makeTranslation(this.originMerc.x, this.originMerc.y, this.originMerc.z ?? 0)
       .scale(new Vector3(this.meterScale, -this.meterScale, this.meterScale));
@@ -128,19 +137,44 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     }
     if (this.lastFeed) this.syncFeed(this.lastFeed.network, this.lastFeed.opts);
 
-    if (!this.reducedMotion) {
-      const tick = (now: number) => {
-        this.animRafId = window.requestAnimationFrame(tick);
-        if (document.visibilityState === 'visible') {
-          // Silky ~40 fps vsync-aligned repaint for ocean swells, glints, beams & pulse rings
-          if (now - this.lastAnimRepaintMs >= 24) {
-            this.lastAnimRepaintMs = now;
-            this.map?.triggerRepaint();
-          }
-        }
-      };
+    this.startIdleAnimation();
+  }
+
+  /**
+   * Keep the sea, glints, beams and pulse rings moving while nobody touches the map. Every repaint
+   * draws the whole map again, so weak devices skip it: there, things move when the map moves.
+   */
+  private startIdleAnimation(): void {
+    if (this.animRafId !== null || !this.map || this.reducedMotion || this.idleFps <= 0) return;
+    const tick = (now: number) => {
       this.animRafId = window.requestAnimationFrame(tick);
-    }
+      if (document.visibilityState !== 'visible') return;
+      // One millisecond of slack so a 60 Hz screen does not skip an extra frame to rounding
+      if (now - this.lastAnimRepaintMs >= 1000 / this.idleFps - 1) {
+        this.lastAnimRepaintMs = now;
+        this.map?.triggerRepaint();
+      }
+    };
+    this.animRafId = window.requestAnimationFrame(tick);
+  }
+
+  private stopIdleAnimation(): void {
+    if (this.animRafId === null) return;
+    window.cancelAnimationFrame(this.animRafId);
+    this.animRafId = null;
+  }
+
+  setMotion(motion: MotionSettings): void {
+    this.idleFps = motion.idleFps;
+    this.oceanWater.setOctaves(motion.oceanOctaves);
+    if (this.idleFps <= 0) this.stopIdleAnimation();
+    else this.startIdleAnimation();
+    this.map?.triggerRepaint();
+  }
+
+  /** Planned gap between frames while idle, or 0 when nothing moves by itself. */
+  idleFrameMs(): number {
+    return this.animRafId === null ? 0 : 1000 / this.idleFps;
   }
 
   setOceanCoastline(dem: DemGrid): void {
@@ -154,10 +188,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   }
 
   onRemove(): void {
-    if (this.animRafId !== null) {
-      window.cancelAnimationFrame(this.animRafId);
-      this.animRafId = null;
-    }
+    this.stopIdleAnimation();
     this.oceanWater.dispose();
     this.clearGroup(this.baselineGroup);
     this.clearGroup(this.towerGroup);

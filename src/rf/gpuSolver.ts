@@ -67,7 +67,26 @@ interface SolveParams {
   diffStepM?: number;
   /** Optional max diffraction samples per path (defaults from env.signalResolution) */
   diffMaxSteps?: number;
+  /** Checked between slices of work: return true once a newer request made this one pointless. */
+  isCancelled?: () => boolean;
 }
+
+/** Thrown when `isCancelled` said so. Not a failure. */
+export class SolveCancelledError extends Error {
+  constructor() {
+    super('Solve cancelled by a newer one');
+    this.name = 'SolveCancelledError';
+  }
+}
+
+/** Let the page breathe: draw a frame, answer a click. */
+function nextTask(delayMs = 0): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+/** Aim for slices about this long, well under the ~2 s after which Windows resets a graphics chip. */
+const SLICE_TARGET_MS = 24;
+const FIRST_SLICE_ROWS = 64;
 
 interface FlattenedSector {
   lng: number;
@@ -322,14 +341,41 @@ export class GpuRfSolver {
   private glProgram: WebGLProgram | null = null;
   private glDemTex: WebGLTexture | null = null;
   private glDemRef: DemGrid | null = null;
-  private glDemPackedMode = false;
   private glLocs: Record<string, WebGLUniformLocation | null> | null = null;
   private glPixelsBuf: Uint8Array | null = null;
   private glArrA = new Float32Array(32 * 4);
   private glArrB = new Float32Array(32 * 4);
   private glArrC = new Float32Array(32 * 4);
 
+  private gentle = false;
+
+  /**
+   * On modest devices use the WebGL2 path, which works in short slices, instead of handing the whole
+   * job to the graphics chip at once. Both paths follow the same formulas on the same grid.
+   */
+  setGentle(gentle: boolean): void {
+    if (gentle === this.gentle) return;
+    this.gentle = gentle;
+    if (gentle && this.backend === 'webgpu') {
+      this.queue = this.queue.then(() => {
+        this.backend = null;
+        this.initPromise = null;
+      });
+    }
+  }
+
+  /** The graphics chip was reset: everything stored on it is gone. */
+  private dropWebGl2(): void {
+    this.gl = null;
+    this.glCanvas = null;
+    this.glProgram = null;
+    this.glLocs = null;
+    this.glDemTex = null;
+    this.glDemRef = null;
+  }
+
   private initWebGl2(): boolean {
+    if (this.gl?.isContextLost()) this.dropWebGl2();
     if (this.gl && this.glProgram) return true;
     try {
       const canvas = document.createElement('canvas');
@@ -349,7 +395,6 @@ export class GpuRfSolver {
           this.glProgram = prog;
           this.glLocs = {
             uDemTex: gl.getUniformLocation(prog, 'uDemTex'),
-            uDemMaxScale: gl.getUniformLocation(prog, 'uDemMaxScale'),
             uOutBounds: gl.getUniformLocation(prog, 'uOutBounds'),
             uDemBounds: gl.getUniformLocation(prog, 'uDemBounds'),
             uModelId: gl.getUniformLocation(prog, 'uModelId'),
@@ -383,13 +428,15 @@ export class GpuRfSolver {
 
     this.initPromise = (async (): Promise<SolverBackend> => {
       // 1. Try isolated WebGPU Compute Shader first
-      if (typeof navigator !== 'undefined' && 'gpu' in navigator && navigator.gpu) {
+      if (!this.gentle && typeof navigator !== 'undefined' && 'gpu' in navigator && navigator.gpu) {
         try {
           const adapter = await navigator.gpu.requestAdapter();
           if (adapter) {
             const device = await adapter.requestDevice();
             const shaderModule = device.createShaderModule({ code: rfComputeWgsl });
-            const pipeline = device.createComputePipeline({
+            // The async form reports a program that did not build. The plain one stays silent and every
+            // result then comes back as zero, which the map would show as perfect signal everywhere.
+            const pipeline = await device.createComputePipelineAsync({
               layout: 'auto',
               compute: { module: shaderModule, entryPoint: 'main' },
             });
@@ -479,49 +526,12 @@ export class GpuRfSolver {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    const hasFloatLinear = gl.getExtension('OES_texture_float_linear');
-    if (hasFloatLinear) {
-      this.glDemPackedMode = false;
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.R32F,
-        dem.width,
-        dem.height,
-        0,
-        gl.RED,
-        gl.FLOAT,
-        dem.elevations
-      );
-    } else {
-      // Universal RGBA8 packed 16-bit elevation (0..4096 m at 0.0625 m resolution)
-      this.glDemPackedMode = true;
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      const packed = new Uint8Array(dem.width * dem.height * 4);
-      for (let i = 0; i < dem.elevations.length; i++) {
-        const h = Math.max(0, Math.min(4095.9, dem.elevations[i]));
-        const hi = Math.floor(h / 16);
-        const lo = Math.floor((h - hi * 16) * 16);
-        packed[i * 4] = hi;
-        packed[i * 4 + 1] = lo;
-        packed[i * 4 + 2] = 0;
-        packed[i * 4 + 3] = 255;
-      }
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        dem.width,
-        dem.height,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        packed
-      );
-    }
+    // Many phones cannot smooth 32-bit textures. 16-bit ones always can, and still hold these heights
+    // to within 0.25 m on the highest ridge and far better near the sea.
+    const internalFormat = gl.getExtension('OES_texture_float_linear') ? gl.R32F : gl.R16F;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, dem.width, dem.height, 0, gl.RED, gl.FLOAT, dem.elevations);
 
     this.glDemTex = tex;
     this.glDemRef = dem;
@@ -672,29 +682,46 @@ export class GpuRfSolver {
       };
     }
 
-    let rsrpGrid: Float32Array;
+    let rsrpGrid: Float32Array | null = null;
     let activeBackend = backend;
+    const isCancelled = params.isCancelled ?? (() => false);
+    if (isCancelled()) throw new SolveCancelledError();
 
     if (backend === 'webgpu' && this.gpuDevice && this.gpuPipeline) {
       try {
         rsrpGrid = await this.runWebGpu(sectors, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
       } catch {
-        // Properly initialize WebGL2 fallback and downgrade backend on runtime WebGPU error
-        if (this.initWebGl2()) {
-          this.backend = 'webgl2';
-          activeBackend = 'webgl2';
-          rsrpGrid = this.runWebGl2(sectors, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
-        } else {
-          this.backend = 'cpu';
-          activeBackend = 'cpu';
-          rsrpGrid = this.runCpu(towers, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
-        }
+        activeBackend = 'webgl2';
       }
-    } else if (backend === 'webgl2' && this.gl && this.glProgram) {
-      rsrpGrid = this.runWebGl2(sectors, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
-    } else {
+    }
+    if (!rsrpGrid && activeBackend !== 'cpu') {
+      activeBackend = 'webgl2';
+      // Second try: after a graphics reset a fresh surface usually works again
+      for (let attempt = 0; attempt < 2 && !rsrpGrid; attempt++) {
+        if (!this.initWebGl2()) break;
+        rsrpGrid = await this.runWebGl2(
+          sectors,
+          dem,
+          env,
+          bounds,
+          width,
+          height,
+          diffStepM,
+          diffMaxSteps,
+          isCancelled
+        );
+      }
+    }
+    if (!rsrpGrid) {
       activeBackend = 'cpu';
-      rsrpGrid = this.runCpu(towers, dem, env, bounds, width, height, diffStepM, diffMaxSteps);
+      rsrpGrid = await this.runCpu(towers, dem, env, bounds, width, height, diffStepM, diffMaxSteps, isCancelled);
+    }
+    if (activeBackend === 'cpu' && backend !== 'cpu') {
+      // The graphics chip let us down this time; look for it again on the next solve
+      this.backend = null;
+      this.initPromise = null;
+    } else {
+      this.backend = activeBackend;
     }
 
     // Respect tower RX sensitivity threshold (clamped to reasonable visualization range)
@@ -852,7 +879,8 @@ export class GpuRfSolver {
     return result;
   }
 
-  private runWebGl2(
+  /** Resolves to null when the graphics chip was reset on the way. */
+  private async runWebGl2(
     sectors: FlattenedSector[],
     dem: DemGrid,
     env: RFEnvironmentConfig,
@@ -860,8 +888,9 @@ export class GpuRfSolver {
     width: number,
     height: number,
     diffStepM: number,
-    diffMaxSteps: number
-  ): Float32Array {
+    diffMaxSteps: number,
+    isCancelled: () => boolean
+  ): Promise<Float32Array | null> {
     const gl = this.gl!;
     const canvas = this.glCanvas!;
     const prog = this.glProgram!;
@@ -878,7 +907,6 @@ export class GpuRfSolver {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, demTex);
     gl.uniform1i(loc.uDemTex, 0);
-    gl.uniform1f(loc.uDemMaxScale, this.glDemPackedMode ? 4096.0 : 1.0);
     gl.uniform4f(loc.uOutBounds, bounds.minLng, bounds.maxLng, bounds.minLat, bounds.maxLat);
     gl.uniform4f(
       loc.uDemBounds,
@@ -927,14 +955,40 @@ export class GpuRfSolver {
     gl.uniform4fv(loc.uSecB, arrB);
     gl.uniform4fv(loc.uSecC, arrC);
 
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
     const byteLen = width * height * 4;
     if (!this.glPixelsBuf || this.glPixelsBuf.length !== byteLen) {
       this.glPixelsBuf = new Uint8Array(byteLen);
     }
     const pixels = this.glPixelsBuf;
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+
+    // Work through the map in horizontal slices, sized by how long the last one took. One draw for
+    // everything can run for seconds on an old laptop: the page freezes, and Windows may decide the
+    // graphics chip has crashed and reset it, which takes the 3D map down with it.
+    gl.enable(gl.SCISSOR_TEST);
+    try {
+      let rows = Math.min(FIRST_SLICE_ROWS, height);
+      for (let y = 0; y < height; ) {
+        const h = Math.min(rows, height - y);
+        const t0 = performance.now();
+        gl.scissor(0, y, width, h);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        const done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        do {
+          await nextTask();
+          if (gl.isContextLost()) return null;
+        } while (done && gl.clientWaitSync(done, 0, 0) === gl.TIMEOUT_EXPIRED);
+        if (done) gl.deleteSync(done);
+        if (isCancelled()) throw new SolveCancelledError();
+        gl.readPixels(0, y, width, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels, y * width * 4);
+        const factor = SLICE_TARGET_MS / Math.max(performance.now() - t0, 1);
+        rows = Math.max(8, Math.round(h * Math.min(4, Math.max(0.25, factor))));
+        y += h;
+      }
+    } finally {
+      gl.disable(gl.SCISSOR_TEST);
+    }
+    if (gl.isContextLost()) return null;
 
     // Flip vertically so row 0 = maxLat (north), matching WebGPU and Canvas2D top-down orientation
     const rsrpGrid = new Float32Array(width * height);
@@ -950,7 +1004,7 @@ export class GpuRfSolver {
     return rsrpGrid;
   }
 
-  private runCpu(
+  private async runCpu(
     towers: ProposedTower[],
     dem: DemGrid,
     env: RFEnvironmentConfig,
@@ -958,8 +1012,9 @@ export class GpuRfSolver {
     width: number,
     height: number,
     diffStepM: number,
-    diffMaxSteps: number
-  ): Float32Array {
+    diffMaxSteps: number,
+    isCancelled: () => boolean
+  ): Promise<Float32Array> {
     const rsrpGrid = new Float32Array(width * height).fill(-160);
     const rainRate = getRainRateFromCondition(env.rainCondition, env.customRainRateMmHr);
     const maxRadiusM = env.coverageRadiusKm * 1000;
@@ -990,7 +1045,13 @@ export class GpuRfSolver {
     const invH = 1 / Math.max(height - 1, 1);
     const invW = 1 / Math.max(width - 1, 1);
 
+    let sliceStart = performance.now();
     for (let row = 0; row < height; row++) {
+      if (performance.now() - sliceStart > SLICE_TARGET_MS) {
+        await nextTask();
+        if (isCancelled()) throw new SolveCancelledError();
+        sliceStart = performance.now();
+      }
       const lat = bounds.maxLat - row * invH * latSpan;
       const rowOff = row * width;
       for (let col = 0; col < width; col++) {
