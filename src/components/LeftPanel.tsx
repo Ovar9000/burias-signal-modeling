@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   Compass,
   Copy,
+  Crosshair,
   Eye,
   EyeOff,
   Plus,
@@ -91,8 +92,10 @@ export function LeftPanel() {
   const importedTowers = useSimStore((s) => s.importedTowers);
   const existingFilters = useSimStore((s) => s.existingFilters);
   const towerDatasetMeta = useSimStore((s) => s.towerDatasetMeta);
+  const onBurias = existingTowers.filter((t) => t.id.startsWith('burias-')).length;
 
   const selectTower = useSimStore((s) => s.selectTower);
+  const startPreciseMove = useSimStore((s) => s.startPreciseMove);
   const updateTower = useSimStore((s) => s.updateTower);
   const duplicateTower = useSimStore((s) => s.duplicateTower);
   const deleteTower = useSimStore((s) => s.deleteTower);
@@ -153,7 +156,7 @@ export function LeftPanel() {
 
   const bandHint: Record<string, string> = {
     'lte-b28-700': 'Reaches farthest and through trees. Best for rural areas.',
-    'lte-b3-1800': 'Same equipment as the towers already in Poblacion (default).',
+    'lte-b3-1800': 'Same equipment as the towers already in San Pascual (default).',
     'nr-n78-3500': 'Fastest data, but short reach. Best in town centres.',
   };
 
@@ -248,6 +251,16 @@ export function LeftPanel() {
                 above sea level.{' '}
                 {isTouch() ? 'To move it, hold its label on the map, then drag.' : 'Drag its pin on the map to relocate.'}
               </p>
+              {isTouch() && (
+                <button
+                  type="button"
+                  onClick={() => startPreciseMove(selectedTower.id)}
+                  className="mt-1 w-full py-1.5 px-2.5 rounded-[7px] border border-[var(--glass-border-strong)] bg-[var(--glass-surface)] text-[12px] font-medium text-[var(--ink-primary)] inline-flex items-center justify-center gap-1.5 spatial-transition"
+                >
+                  <Crosshair className="w-3.5 h-3.5 text-[var(--accent-brass)]" />
+                  Move it to an exact spot
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => flyToEyeLevelTower(selectedTower.id)}
@@ -622,7 +635,7 @@ export function LeftPanel() {
             />
             <ToggleRow
               label="Show existing towers"
-              hint={`${existingTowers.length + importedTowers.length} towers in the region, estimated positions`}
+              hint={`${existingTowers.length + importedTowers.length} known towers within 300 km. Many are missing.`}
               checked={existingFilters.showLayer}
               onChange={(v) => setExistingFilters({ showLayer: v })}
             />
@@ -633,11 +646,12 @@ export function LeftPanel() {
               onChange={(v) => setExistingFilters({ showDistanceRings: v })}
             />
 
-            <AccordionSection title="Existing tower data" meta={`${existingTowers.length + importedTowers.length} sites`}>
+            <AccordionSection title="Existing tower data" meta={`${existingTowers.length + importedTowers.length} towers`}>
               <p className={hintText}>
-                Positions come from crowdsourced OpenCelliD data (snapshot{' '}
-                {towerDatasetMeta?.snapshotDate ?? 'n/a'}) and are estimates. Add a verified list below
-                if you have one.
+                {onBurias} on Burias, which the signal prediction uses. The other {existingTowers.length - onBurias} were
+                mapped by OpenStreetMap volunteers (as of {towerDatasetMeta?.snapshotDate ?? '…'}) and are only shown.
+                Many towers have not been mapped yet and some of these may be other masts, so this is not a full count. If
+                you have a better list, add it below.
               </p>
               <div className="flex flex-wrap gap-1">
                 {(['Globe', 'Smart', 'DITO', 'Custom'] as CarrierName[]).map((c) => (
@@ -645,23 +659,24 @@ export function LeftPanel() {
                     key={c}
                     active={existingFilters.carriers[c]}
                     onClick={() => toggleCarrierFilter(c)}
-                    label={c === 'Custom' ? 'Imported' : c}
+                    label={c === 'Custom' ? 'Operator not known' : c}
                   />
                 ))}
               </div>
               <div className="flex flex-wrap gap-1">
-                {(['2G', '3G', '4G LTE', '5G NR'] as RadioTech[]).map((r) => (
-                  <FilterChip key={r} active={existingFilters.radios[r]} onClick={() => toggleRadioFilter(r)} label={r} />
-                ))}
+                {importedTowers.length > 0 &&
+                  (['2G', '3G', '4G LTE', '5G NR'] as RadioTech[]).map((r) => (
+                    <FilterChip key={r} active={existingFilters.radios[r]} onClick={() => toggleRadioFilter(r)} label={r} />
+                  ))}
                 <FilterChip
                   active={existingFilters.verification.estimated}
                   onClick={() => toggleVerificationFilter('estimated')}
-                  label="Estimated"
+                  label="Mapped by volunteers"
                 />
                 <FilterChip
                   active={existingFilters.verification.verified}
                   onClick={() => toggleVerificationFilter('verified')}
-                  label="Verified"
+                  label="Confirmed or added"
                 />
               </div>
 

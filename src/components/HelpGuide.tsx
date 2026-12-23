@@ -63,7 +63,8 @@ export function HelpGuide() {
             {touch ? (
               <>
                 Tap a tower's label to change its height or radio band. To move it, hold the label until it
-                lifts, then drag. Use <em>Add tower</em> to test another ridge.
+                lifts, then drag. For an exact spot, tap the tower and choose <em>Move it to an exact spot</em>. Use{' '}
+                <em>Add tower</em> to test another ridge.
               </>
             ) : (
               <>

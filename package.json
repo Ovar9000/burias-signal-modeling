@@ -18,7 +18,7 @@
     "bench:weak": "node scripts/bench/lowEnd.mjs",
     "data:dem": "python scripts/fetch_burias_dem_pack.py",
     "data:prebake": "python scripts/build_dem_pack_binary.py",
-    "data:towers": "python scripts/build_mcc515_towers.py",
+    "data:towers": "python scripts/build_regional_towers.py",
     "data:population": "python scripts/build_population.py",
     "data:overlays": "python scripts/build_map_overlays.py",
     "data:firstlook": "node scripts/build_first_look.mjs"

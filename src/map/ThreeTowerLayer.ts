@@ -82,6 +82,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   private idleFps = 40;
   private reducedMotion = false;
   private towerGroupsById = new Map<string, Group>();
+  private hiddenTowerId: string | null = null;
   private lobeGroupsByTowerId = new Map<string, Group>();
 
   // Floating-origin Mercator anchor at Burias Island
@@ -227,6 +228,15 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
+  /** Take one tower's model off the map, or bring it back with null. It would hide the ground it stands on. */
+  hideTower(towerId: string | null): void {
+    this.hiddenTowerId = towerId;
+    for (const groups of [this.towerGroupsById, this.lobeGroupsByTowerId]) {
+      for (const [id, group] of groups) group.visible = id !== towerId;
+    }
+    this.map?.triggerRepaint();
+  }
+
   private lngLatAltToLocal(lng: number, lat: number, altM: number): Vector3 {
     const mc = maplibregl.MercatorCoordinate.fromLngLat([lng, lat], altM);
     const x = (mc.x - this.originMerc.x) / this.meterScale;
@@ -314,6 +324,7 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
       );
       this.towerGroup.add(towerMesh);
       this.towerGroupsById.set(tower.id, towerMesh);
+      towerMesh.visible = tower.id !== this.hiddenTowerId;
 
       if (tower.show3DLobes && !isBeforeOnly) {
         const lobeHex = isSelected

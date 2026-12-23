@@ -56,10 +56,10 @@ All internal physics calculations enforce strict SI / RF unit conventions:
 1. **DEM Elevation Tiles (`scripts/fetch_burias_dem_pack.py`):**
    - Primary source: AWS Open Data Mapzen Terrarium tiles (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`), decoded via $h_{\text{m}} = (R \cdot 256 + G + B / 256) - 32768$.
    - Offline pack: Pre-downloads zoom `z=10` and `z=11` PNG tiles covering Burias Island (`12.70°–13.60° N, 122.60°–123.50° E`) including Balatan, Pasacao, and San Andres mainland donor ridges into `public/data/dem-pack/`. Runtime loader checks `/data/dem-pack/{z}/{x}/{y}.png` first, falling back to live AWS S3 when online.
-2. **Existing Philippine Cell Towers within 300 km (`scripts/build_mcc515_towers.py`):**
-   - Reproducible Python + DuckDB/CSV pipeline filtering OpenCelliD MCC `515` (Globe `02`/`01`, Smart `03`/`05`, DITO `66`) using Haversine distance $\le 300\text{ km}$ from San Pascual (`13.1267° N, 122.9821° E`), exporting compact GeoJSON (`public/data/mcc515_300km.geojson`) with carrier, radio tech (`2G/3G/4G/5G`), sample count, and `verification: "estimated" | "verified"`.
-   - When run without a local OpenCelliD API download CSV, the script generates a spatially realistic regional dataset anchored to verified municipal population centers across Masbate, Camarines Sur, Albay, Sorsogon, Quezon, Marinduque, Mindoro, Romblon, Samar, Panay, and Metro Manila (explicitly badged `estimated` / synthetic placeholder until real OpenCelliD CSV or verified NTC/telco CSV/KML/GeoJSON is dropped into the in-app importer).
-   - MapLibre GPU GeoJSON clustering (`cluster: true`) renders all towers smoothly at 300 km regional zoom and expands into carrier-colored radio-tech pins on Burias Island.
+2. **Existing towers within 300 km (`scripts/build_regional_towers.py`):**
+   - Communication towers mapped in OpenStreetMap (ODbL) within 300 km of San Pascual (`13.1267° N, 122.9821° E`), without known radio, TV and disused masts, plus the four Burias towers the prediction uses. Written to `public/data/regional-towers.geojson`. For display only.
+   - The operator and radio type are left empty where nobody recorded them. Gaps are never filled with made-up towers. A real OpenCelliD download can be used instead (`--opencellid`), and viewers can add their own CSV/KML/GeoJSON list in the app.
+   - MapLibre GeoJSON clustering (`cluster: true`) joins towers that stand close together into one circle with their number.
 
 ---
 

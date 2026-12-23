@@ -172,16 +172,19 @@ export function MethodologyDialog() {
             </div>
 
             <div className="p-3.5 rounded-[10px] bg-[var(--glass-surface)] border border-[var(--glass-border)] space-y-1.5">
-              <div className="font-medium text-[var(--ink-primary)]">300 km Cell Towers (MCC 515) &amp; GPU Engine</div>
+              <div className="font-medium text-[var(--ink-primary)]">Existing towers within 300 km &amp; GPU Engine</div>
               <p>
                 Active solver:{' '}
                 <strong className="font-mono-num text-[var(--ink-primary)] uppercase">{solverBackend}</strong>{' '}
                 (isolated offscreen WebGPU WGSL compute shader + automatic WebGL2 GLSL ES 3.00 parity fallback).
               </p>
               <p>
-                Snapshot <strong className="font-mono-num text-[var(--ink-primary)]">{towerDatasetMeta?.snapshotDate ?? '2026-12-17'}</strong> ·{' '}
-                <strong className="font-mono-num text-[var(--ink-primary)]">{existingTowers.length}</strong> estimated regional sites +{' '}
-                <strong className="font-mono-num text-[var(--ink-primary)]">{importedTowers.length}</strong> verified imports.
+                <strong className="font-mono-num text-[var(--ink-primary)]">{existingTowers.length}</strong> known towers:
+                those on Burias, plus the communication towers volunteers have mapped in OpenStreetMap (as of{' '}
+                <strong className="font-mono-num text-[var(--ink-primary)]">{towerDatasetMeta?.snapshotDate ?? '…'}</strong>
+                , ODbL). Many are missing. Added from your own list:{' '}
+                <strong className="font-mono-num text-[var(--ink-primary)]">{importedTowers.length}</strong>. Only the towers
+                on Burias are used in the prediction.
               </p>
             </div>
 

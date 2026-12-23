@@ -43,7 +43,8 @@ import {
   type TerrainLook,
 } from './terrainVisuals';
 import type { ThreeTowerLayer } from './ThreeTowerLayer';
-import { attachHoldToMove, horizonRow } from './touchControls';
+import { loadBarangayOutlines } from '../data/barangayAt';
+import { attachHoldToMove, horizonRow, keepMiddleSteady } from './touchControls';
 import { applyPixelRatio, applyTerrain, shrinkDemForDrawing, TERRAIN_SOURCE_ID } from './mapQuality';
 import { attachEnhancedMapControls, type CameraControlHandle } from './mapControls';
 import { MapUnavailable } from '../components/MapUnavailable';
@@ -362,6 +363,13 @@ function isStartingLook(): boolean {
   );
 }
 
+/** The signal colors make way for the satellite picture while a tower is set down exactly. */
+const signalOpacity = (s: { rfEnv: { heatmapOpacity: number }; preciseTowerId: string | null }) =>
+  s.preciseTowerId ? Math.min(0.2, s.rfEnv.heatmapOpacity) : s.rfEnv.heatmapOpacity;
+
+/** Close enough for a fingertip to cover only some twenty meters of ground. */
+const PRECISE_ZOOM = 15.4;
+
 /** On a phone: the part of the map an open panel leaves in view, and how far off the middle to aim for it. */
 function besidePanel(map: maplibregl.Map, pitchDeg: number): { view: ClearView; aim: [number, number] } | null {
   const { inspectorPanel, backhaulOpen } = useSimStore.getState();
@@ -476,6 +484,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
   const proposedTowers = useSimStore((s) => s.proposedTowers);
   const selectedTowerId = useSimStore((s) => s.selectedTowerId);
   const inspectorPanel = useSimStore((s) => s.inspectorPanel);
+  const preciseTowerId = useSimStore((s) => s.preciseTowerId);
   const highlightedBarangayId = useSimStore((s) => s.highlightedBarangayId);
   const rfEnv = useSimStore((s) => s.rfEnv);
   const demGrid = useSimStore((s) => s.demGrid);
@@ -597,35 +606,21 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
           if (!cancelled && !visualDemRef.current) useSimStore.getState().setDemStatus('error');
         });
 
-      fetch('/data/mcc515_300km.geojson')
+      fetch('/data/regional-towers.geojson')
         .then((r) => r.json())
-        .then((fc) => {
+        .then((fc: { metadata: { snapshotDate: string }; features: GeoJSON.Feature<GeoJSON.Point>[] }) => {
           if (cancelled) return;
-          const list: ExistingTowerFeature[] = (fc.features ?? []).map(
-            (f: { geometry: { coordinates: [number, number] }; properties: Record<string, unknown> }) => ({
-              id: String(f.properties.id),
-              lng: f.geometry.coordinates[0],
-              lat: f.geometry.coordinates[1],
-              mcc: Number(f.properties.mcc ?? 515),
-              mnc: Number(f.properties.mnc ?? 2),
-              carrier: (f.properties.carrier as ExistingTowerFeature['carrier']) ?? 'Globe',
-              radio: (f.properties.radio as ExistingTowerFeature['radio']) ?? '4G LTE',
-              rangeM: Number(f.properties.rangeM ?? 4000),
-              samples: Number(f.properties.samples ?? 10),
-              distanceKm: Number(f.properties.distanceKm ?? 0),
-              locality: String(f.properties.locality ?? 'Philippines'),
-              bandHint: f.properties.bandHint ? String(f.properties.bandHint) : undefined,
-              verification: (f.properties.verification as 'estimated' | 'verified') ?? 'estimated',
-              source: String(f.properties.source ?? 'OpenCelliD MCC 515'),
-            })
+          const list = fc.features.map(
+            (f) =>
+              ({
+                ...f.properties,
+                lng: f.geometry.coordinates[0],
+                lat: f.geometry.coordinates[1],
+              }) as ExistingTowerFeature
           );
-          useSimStore.getState().setExistingTowers(list, {
-            snapshotDate: fc.metadata?.snapshotDate ?? '2026-12-17',
-            datasetMode: fc.metadata?.datasetMode ?? 'baseline',
-            towerCount: list.length,
-          });
+          useSimStore.getState().setExistingTowers(list, { snapshotDate: fc.metadata.snapshotDate });
         })
-        .catch((err) => console.warn('Failed to load MCC 515 tower dataset:', err));
+        .catch((err) => console.warn('Failed to load the regional towers:', err));
     };
 
     startSecondaryLoadsRef.current = startSecondaryLoads;
@@ -724,7 +719,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
             ],
             tileSize: 256,
             maxzoom: 16,
-            attribution: 'Esri Dark Gray Canvas · AWS Terrarium DEM · OpenStreetMap · NAMRIA/PSA · OpenCelliD',
+            attribution: 'Esri Dark Gray Canvas · AWS Terrarium DEM · © OpenStreetMap contributors · NAMRIA/PSA',
           },
           'esri-satellite': {
             type: 'raster',
@@ -733,7 +728,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
             ],
             tileSize: 256,
             maxzoom: 17,
-            attribution: 'Esri World Imagery · AWS Terrarium DEM · OpenStreetMap · NAMRIA/PSA · OpenCelliD',
+            attribution: 'Esri World Imagery · AWS Terrarium DEM · © OpenStreetMap contributors · NAMRIA/PSA',
           },
           'terrarium-dem': {
             type: 'raster-dem',
@@ -1166,7 +1161,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
               'text-halo-width': 1.5,
             },
           },
-          // Clustered MCC 515 existing cell towers (monochrome architectural clusters)
+          // Existing towers standing close together share one circle with their number
           {
             id: 'existing-clusters',
             type: 'circle',
@@ -1250,7 +1245,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
             minzoom: 12.6,
             filter: ['!', ['has', 'point_count']],
             layout: {
-              'text-field': ['concat', 'Existing ', ['get', 'carrier'], ' tower'],
+              'text-field': ['get', 'label'],
               'text-size': 9.5,
               'text-offset': [0, 1.3],
               'text-anchor': 'top',
@@ -1355,6 +1350,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
         pitch: map.getPitch(),
         bearing: map.getBearing(),
       };
+      if (useSimStore.getState().preciseTowerId) useSimStore.getState().finishPreciseMove(false);
       // This map is dead: nothing may touch it any more while it waits to be replaced
       mapRef.current = null;
       mapLoadedRef.current = false;
@@ -1412,6 +1408,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
 
     // Click existing tower cluster to zoom in
     map.on('click', 'existing-clusters', async (e) => {
+      if (useSimStore.getState().preciseTowerId) return;
       const features = map.queryRenderedFeatures(e.point, {
         layers: ['existing-clusters'],
       });
@@ -1424,10 +1421,10 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
       }
     });
 
-    // Click individual existing tower to show Estimated vs Verified disclaimer popup (XSS-safe DOM nodes)
+    // Tap an existing tower: whose it is and who says it is there (built from text nodes, imports are not trusted)
     map.on('click', 'existing-unclustered-point', (e) => {
       const feat = e.features?.[0];
-      if (!feat) return;
+      if (!feat || useSimStore.getState().preciseTowerId) return;
       const p = feat.properties ?? {};
       const coords = (feat.geometry as GeoJSON.Point).coordinates as [number, number];
       const isVerified = p.verification === 'verified';
@@ -1440,15 +1437,13 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
       title.style.fontWeight = '700';
       title.style.fontSize = '13px';
       title.style.marginBottom = '3px';
-      title.textContent = `${String(p.carrier ?? 'Unknown')} · ${String(p.radio ?? '')}`;
+      title.textContent = [p.label, p.radio].filter(Boolean).join(' · ');
 
       const badge = document.createElement('div');
       badge.style.marginBottom = '4px';
       badge.style.fontWeight = '600';
       badge.style.color = isVerified ? '#facc15' : '#94a3b8';
-      badge.textContent = isVerified
-        ? 'VERIFIED IMPORT'
-        : 'ESTIMATED (Crowdsourced MCC 515)';
+      badge.textContent = p.source === 'OpenStreetMap' ? 'Mapped by volunteers (OpenStreetMap)' : String(p.source);
 
       const loc = document.createElement('div');
       loc.style.color = '#cbd5e1';
@@ -1460,13 +1455,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
       meta.style.fontSize = '11px';
       meta.textContent = `${coords[1].toFixed(4)}° N, ${coords[0].toFixed(4)}° E · ${String(p.distanceKm ?? '?')} km from San Pascual`;
 
-      const src = document.createElement('div');
-      src.style.color = '#94a3b8';
-      src.style.fontSize = '11px';
-      src.style.marginTop = '2px';
-      src.textContent = `Source: ${String(p.source ?? 'OpenCelliD MCC 515')}`;
-
-      root.append(title, badge, loc, meta, src);
+      root.append(title, badge, loc, meta);
 
       new maplibregl.Popup({ closeButton: true, maxWidth: '280px' })
         .setLngLat(coords)
@@ -1477,6 +1466,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
     // Click on terrain to place a tower OR click directly on a 3D proposed tower spire to select & edit it
     map.on('click', (e) => {
       const st = useSimStore.getState();
+      if (st.preciseTowerId) return;
       if (st.placementMode) {
         const elev = sampleDemElevation(visualDemRef.current ?? st.demGrid, e.lngLat.lng, e.lngLat.lat);
         st.addTower(e.lngLat.lng, e.lngLat.lat, elev);
@@ -1891,7 +1881,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
     setPaint('burias-relief-layer', 'raster-opacity', 1);
     setPaint('burias-microrelief-layer', 'raster-opacity', 1);
     if (map.getLayer('rf-coverage-layer')) {
-      map.setPaintProperty('rf-coverage-layer', 'raster-opacity', rfEnv.heatmapOpacity);
+      map.setPaintProperty('rf-coverage-layer', 'raster-opacity', signalOpacity({ rfEnv, preciseTowerId }));
     }
     // Atmospheric depth: sweeping horizon sky & mist so eye-level vistas feel grand and expansive.
     try {
@@ -2121,7 +2111,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
       ? all.filter(
           (t) =>
             existingFilters.carriers[t.carrier] &&
-            existingFilters.radios[t.radio] &&
+            (!t.radio || existingFilters.radios[t.radio]) &&
             existingFilters.verification[t.verification]
         )
       : [];
@@ -2131,7 +2121,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
       features: filtered.map((t) => ({
         type: 'Feature',
         geometry: { type: 'Point', coordinates: [t.lng, t.lat] },
-        properties: { ...t },
+        properties: { ...t, label: t.carrier === 'Custom' ? 'Existing tower' : `Existing ${t.carrier} tower` },
       })),
     };
 
@@ -2314,7 +2304,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
             cur.beforeCoverage ?? beforeRes,
             afterRes,
             cur.comparisonMode,
-            cur.rfEnv.heatmapOpacity
+            signalOpacity(cur)
           );
         }
       })
@@ -2403,7 +2393,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
       beforeCoverage,
       afterCoverage,
       comparisonMode,
-      rfEnv.heatmapOpacity
+      signalOpacity({ rfEnv, preciseTowerId })
     );
   }, [
     mapLoaded,
@@ -2411,6 +2401,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
     beforeCoverage,
     afterCoverage,
     rfEnv.heatmapOpacity,
+    preciseTowerId,
     terrainFieldVersion,
     basemapStyle,
   ]);
@@ -2518,6 +2509,97 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
     declutterFnRef.current?.();
   }, [mapLoaded, feedNetwork, showFeedLinks, backhaulOpen, comparisonMode]);
 
+  // 9b. Set a tower down exactly: look straight down on the satellite picture and let the tower follow
+  // the middle of the screen (the cross and the buttons are in PrecisePlacement)
+  useEffect(() => {
+    const map = mapRef.current;
+    const tower = useSimStore.getState().proposedTowers.find((t) => t.id === preciseTowerId);
+    if (!map || !tower) return;
+    void loadBarangayOutlines();
+
+    const before = { zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() };
+    const { basemapStyle: basemapBefore, setBasemapStyle } = useSimStore.getState();
+    controlsRef.current?.stopCoast();
+    map.stop();
+    setBasemapStyle('satellite');
+    document.documentElement.dataset.placing = 'true';
+    // The cross marks the spot; the tower's own label would hide what lies north of it
+    const pin = towerMarkersRef.current.get(tower.id)?.getElement();
+    if (pin) pin.dataset.placing = 'true';
+    threeLayerRef.current?.hideTower(tower.id);
+    transientDragState.lng = tower.lng;
+    transientDragState.lat = tower.lat;
+    transientDragState.groundElevationM = tower.groundElevationM;
+    transientDragState.isDragging = true;
+    transientDragState.draggingTowerId = tower.id;
+
+    let lastNote = 0;
+    const follow = () => {
+      const { lng, lat } = map.getCenter();
+      const st = useSimStore.getState();
+      const groundElevationM = sampleDemElevation(visualDemRef.current ?? st.demGrid, lng, lat);
+      Object.assign(transientDragState, { lng, lat, groundElevationM });
+      threeLayerRef.current?.moveTowerFast(tower.id, lng, lat, groundElevationM, st.rfEnv.terrainExaggeration);
+      const now = performance.now();
+      if (now - lastNote > 80) {
+        lastNote = now;
+        st.setPreciseSpot({ lng, lat, groundElevationM });
+      }
+    };
+    const settle = () => {
+      lastNote = 0;
+      follow();
+      initialRfSigRef.current = null;
+      if (refineTimerRef.current) window.clearTimeout(refineTimerRef.current);
+      triggerGpuSolve(192, { diffStepM: 50, diffMaxSteps: 160 });
+      solveFeeds();
+    };
+
+    // Nothing may interrupt the flight there, or the cross would start out in the wrong place
+    map.dragPan.disable();
+    map.touchZoomRotate.disable();
+    map.easeTo({
+      center: [tower.lng, tower.lat],
+      zoom: Math.max(PRECISE_ZOOM, before.zoom),
+      pitch: 0,
+      duration: 700,
+      essential: true,
+    });
+    let release = () => {
+      map.dragPan.enable();
+      map.touchZoomRotate.enable();
+    };
+    const arrive = window.setTimeout(() => {
+      map.stop();
+      map.jumpTo({ center: [tower.lng, tower.lat], pitch: 0 });
+      release = keepMiddleSteady(map);
+      useSimStore.getState().setPreciseSpot(transientDragState);
+      map.on('move', follow);
+      map.on('moveend', settle);
+    }, 760);
+
+    return () => {
+      window.clearTimeout(arrive);
+      map.off('move', follow);
+      map.off('moveend', settle);
+      release();
+      transientDragState.isDragging = false;
+      transientDragState.draggingTowerId = null;
+      delete document.documentElement.dataset.placing;
+      if (pin) delete pin.dataset.placing;
+      threeLayerRef.current?.hideTower(null);
+      const st = useSimStore.getState();
+      st.setBasemapStyle(basemapBefore);
+      if (mapRef.current !== map) return;
+      const now = st.proposedTowers.find((t) => t.id === tower.id);
+      if (!now) return;
+      threeLayerRef.current?.moveTowerFast(now.id, now.lng, now.lat, now.groundElevationM, st.rfEnv.terrainExaggeration);
+      towerMarkersRef.current.get(now.id)?.setLngLat([now.lng, now.lat]);
+      map.easeTo({ center: [now.lng, now.lat], ...before, duration: 700, essential: true });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preciseTowerId]);
+
   // 8d. Frame a tower's whole path, leaving room for the panels around the map
   useEffect(() => {
     const map = mapRef.current;
@@ -2616,6 +2698,8 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
           downY = ev.clientY;
         });
         el.addEventListener('pointerup', (ev) => {
+          // A finger's click comes a moment later and would press whatever the opening panel put under it
+          if (ev.pointerType === 'touch') return;
           const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
           if (moved < 6) {
             ev.stopPropagation();
@@ -2627,7 +2711,8 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
           useSimStore.getState().selectTower(tower.id);
         });
 
-        marker = new maplibregl.Marker({ element: el, draggable: true, anchor: 'bottom' })
+        // Lowered by half the dot's height: its middle marks the spot, not its lower edge
+        marker = new maplibregl.Marker({ element: el, draggable: true, anchor: 'bottom', offset: [0, 4.5] })
           .setLngLat([tower.lng, tower.lat])
           .addTo(map);
 
@@ -2681,11 +2766,17 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
         attachHoldToMove(map, marker, {
           onPickUp: () => {
             // Not selectTower: on a phone its settings would cover the map being moved over
-            useSimStore.setState({ selectedTowerId: tower.id });
+            useSimStore.setState({ selectedTowerId: tower.id, lastMove: null });
+            void loadBarangayOutlines();
             onDragStart();
           },
           onMove: onDrag,
-          onDrop: onDragEnd,
+          onDrop: (moved) => {
+            const from = useSimStore.getState().proposedTowers.find((t) => t.id === tower.id);
+            onDragEnd();
+            if (moved && from) useSimStore.getState().noteMove(tower.id, from);
+          },
+          onSlowTap: () => useSimStore.getState().selectTower(tower.id),
         });
 
         towerMarkersRef.current.set(tower.id, marker);

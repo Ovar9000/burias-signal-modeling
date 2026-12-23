@@ -1,18 +1,20 @@
 import { sampleDemElevation, type DemGrid } from '../rf/demLoader';
 import type { ProposedTower } from '../types/rf';
-import { STANDARD_SITE } from './presets';
+import { EXISTING_SPOTS, STANDARD_SITE } from './presets';
 
 /**
- * Existing baseline towers on Burias Island used for the "Before (Current Existing Only)"
- * coverage benchmark AND 3D baseline tower rendering.
- * Models the 3 verified inland San Pascual Poblacion towers (Globe 4G LTE, Smart 4G LTE, Smart 3G)
- * plus Claveria Poblacion — matching mcc515_300km.geojson with zero hallucinated coastal/Laurente pins.
+ * Existing towers on Burias Island, used for the "Today" signal and drawn on the map: three in San Pascual, as
+ * residents count them and as seen on satellite photos (see EXISTING_SPOTS), and one assumed in Claveria town.
+ * The pins shown for them come from BURIAS_TOWERS in scripts/build_regional_towers.py: change both together, then
+ * run scripts/build_initial_rf.ts.
  *
- * Radio settings are standard macro-site values (STANDARD_SITE in data/presets.ts), since the operators'
- * exact settings are not public; proposed towers default to the same setup. The 850 MHz layer uses
- * 20 W (43 dBm) and a direction-averaged 12 dBi (real panels ~15.5 dBi, directions unknown).
- * Checked against field reports: low-data signal on the ferry out to ~16-19 km at sea (model: ~21 km),
- * and no service in Laurente, Makahoy or San Rafael (blocked by the hills).
+ * What each one carries is not public. The Globe tower is labeled as such on Google Maps. The lattice tower
+ * beside it is taken to be Smart's, and gets Smart's far-reaching 850 MHz: its 1800 MHz would cover what Globe's
+ * already does from 23 m away. The operator of the slim mast is not known, so it gets the standard radio.
+ *
+ * Radio settings are standard macro-site values (STANDARD_SITE in data/presets.ts); proposed towers default to
+ * the same setup. The 850 MHz layer uses 20 W (43 dBm) and a direction-averaged 12 dBi (real panels ~15.5 dBi,
+ * directions unknown). Field reports to compare with are in docs/RF_METHODOLOGY_AND_VERIFICATION.md, 3.2 and 3.7.
  */
 export function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
   const STANDARD_1800 = {
@@ -24,41 +26,37 @@ export function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
   };
   const sites = [
     {
-      id: 'existing-sp-globe-lte',
-      name: 'Existing Globe 4G LTE (Poblacion Inland)',
-      lng: 122.98177,
-      lat: 13.13096,
+      id: 'existing-sp-globe',
+      name: 'Existing Globe tower (San Pascual)',
+      ...EXISTING_SPOTS.globe,
       heightAglM: 28,
       ...STANDARD_1800,
       color: '#38bdf8',
     },
     {
-      id: 'existing-sp-smart-lte',
-      name: 'Existing Smart 4G LTE (Poblacion Inland)',
-      lng: 122.98409,
-      lat: 13.12852,
+      id: 'existing-sp-smart',
+      name: 'Existing Smart tower (San Pascual)',
+      ...EXISTING_SPOTS.smart,
       heightAglM: 30,
-      ...STANDARD_1800,
-      color: '#34d399',
-    },
-    {
-      id: 'existing-sp-smart-3g',
-      name: 'Existing Smart 3G (Poblacion Inland)',
-      lng: 122.98101,
-      lat: 13.13017,
-      heightAglM: 25,
       bandId: 'lte-b5-850',
       freqMHz: 850,
       txPowerDbm: 43,
       gainDbi: 12.0,
       vbwDeg: 12,
+      color: '#34d399',
+    },
+    {
+      id: 'existing-bolod-mast',
+      name: 'Existing slim mast (Bolod junction)',
+      ...EXISTING_SPOTS.mast,
+      heightAglM: 25,
+      ...STANDARD_1800,
       color: '#10b981',
     },
     {
       id: 'existing-claveria-pob',
       name: 'Existing Claveria Poblacion (Baseline)',
-      lng: 123.2457,
-      lat: 12.9029,
+      ...EXISTING_SPOTS.claveria,
       heightAglM: 32,
       ...STANDARD_1800,
       color: '#94a3b8',
@@ -99,9 +97,9 @@ export function buildExistingBaselineTowers(dem: DemGrid): ProposedTower[] {
   }));
 }
 
-/** Town towers standing within a few hundred meters of each other count as one site. */
+/** Towers standing side by side count as one site. */
 export function existingSiteOf(towerId: string): { siteId: string; siteName: string } {
-  return towerId.startsWith('existing-sp-')
-    ? { siteId: 'existing-sp', siteName: 'San Pascual town towers' }
-    : { siteId: 'existing-claveria', siteName: 'Claveria town tower' };
+  if (towerId.startsWith('existing-sp-')) return { siteId: 'existing-sp', siteName: 'San Pascual town towers' };
+  if (towerId === 'existing-bolod-mast') return { siteId: 'existing-bolod-mast', siteName: 'Bolod mast' };
+  return { siteId: 'existing-claveria', siteName: 'Claveria town tower' };
 }

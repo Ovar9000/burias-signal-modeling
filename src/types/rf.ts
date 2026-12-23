@@ -63,16 +63,14 @@ export interface ExistingTowerFeature {
   id: string;
   lng: number;
   lat: number;
-  mcc: number;
-  mnc: number;
+  /** 'Custom' when the operator is not known */
   carrier: CarrierName;
-  radio: RadioTech;
-  rangeM: number;
-  samples: number;
+  /** Left out when nobody recorded it */
+  radio?: RadioTech;
   distanceKm: number;
   locality: string;
-  bandHint?: string;
   verification: VerificationStatus;
+  /** Who says the tower is there, as shown to the viewer */
   source: string;
 }
 

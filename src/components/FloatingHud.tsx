@@ -34,6 +34,8 @@ export function FloatingHud() {
   const flyToPreset = useSimStore((s) => s.flyToPreset);
   const flyToNextEyeLevel = useSimStore((s) => s.flyToNextEyeLevel);
   const setExportOpen = useSimStore((s) => s.setExportOpen);
+  const placing = useSimStore((s) => s.preciseTowerId !== null);
+  if (placing) return null;
 
   return (
     <>

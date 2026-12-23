@@ -24,7 +24,12 @@ const STEPS_ON_TIME = 2;
 /** On a device that is always this slow, a hold has to work all the same. */
 const HOLD_AT_MOST_MS = 1500;
 /** A tower being moved stands this far above the fingertip, which would hide it otherwise. */
-const LIFT_PX = 58;
+const LIFT_PX = 54;
+/** How long it takes to rise there. After that it follows the finger exactly. */
+const LIFT_MS = 150;
+/** A finger that moved less than this in its last moments was at rest, and rolled as it let go. */
+const SETTLE_MS = 90;
+const ROLL_PX = 14;
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
 /** Distance from the eye to the screen, in pixels. */
@@ -129,16 +134,57 @@ export function tuneTouchGestures(map: maplibregl.Map): void {
   }
 
   map.touchZoomRotate.setZoomThreshold(0.05);
-  if (window.matchMedia('(pointer: coarse)').matches) {
-    // A flick glides on for a moment, as in other phone maps
-    map.dragPan.enable({ deceleration: 1500, maxSpeed: 1900 });
-  }
+  setGlide(map);
+}
+
+/** A flick glides on for a moment, as in other phone maps. */
+function setGlide(map: maplibregl.Map): void {
+  if (window.matchMedia('(pointer: coarse)').matches) map.dragPan.enable({ deceleration: 1500, maxSpeed: 1900 });
+  else map.dragPan.enable();
+}
+
+/**
+ * For setting something down under a cross in the middle of the screen: nothing but a slide may change what
+ * is under it. Returns a function that puts the usual gestures back.
+ */
+export function keepMiddleSteady(map: maplibregl.Map): () => void {
+  map.touchZoomRotate.enable({ around: 'center' });
+  map.scrollZoom.enable({ around: 'center' });
+  map.touchPitch.disable();
+  map.doubleClickZoom.disable();
+  map.dragPan.enable({ maxSpeed: 0 });
+  return () => {
+    map.touchZoomRotate.enable();
+    map.scrollZoom.enable();
+    map.touchPitch.enable();
+    map.doubleClickZoom.enable();
+    setGlide(map);
+  };
+}
+
+export interface TouchSample extends Pt {
+  t: number;
+}
+
+/**
+ * Where a finger meant to let go. A fingertip rolls a few pixels as it leaves the glass, so when it had
+ * come to rest shortly before, that place counts and not the last one reported.
+ */
+export function restingPoint(samples: TouchSample[], endT: number): Pt {
+  const last = samples[samples.length - 1];
+  let before = samples[0];
+  for (const s of samples) if (s.t <= endT - SETTLE_MS) before = s;
+  const rolled = samples.every((s) => s.t < before.t || Math.hypot(s.x - before.x, s.y - before.y) < ROLL_PX);
+  return rolled ? before : last;
 }
 
 export interface HoldToMoveHooks {
   onPickUp: () => void;
   onMove: () => void;
-  onDrop: () => void;
+  /** Not moved when it was only held, or put back by a second finger. */
+  onDrop: (moved: boolean) => void;
+  /** Held and let go without going anywhere. */
+  onSlowTap: () => void;
 }
 
 /**
@@ -152,6 +198,11 @@ export function attachHoldToMove(map: maplibregl.Map, marker: maplibregl.Marker,
   let held = false;
   let start: Pt = { x: 0, y: 0 };
   let grab: Pt = { x: 0, y: 0 };
+  let samples: TouchSample[] = [];
+  let liftedAt = 0;
+  /** Whether the finger has gone anywhere since it picked the tower up */
+  let wandered = false;
+  let rising: number | null = null;
   let home = marker.getLngLat();
 
   const at = (t: Touch): Pt => {
@@ -167,13 +218,33 @@ export function attachHoldToMove(map: maplibregl.Map, marker: maplibregl.Marker,
     window.removeEventListener('touchstart', onAnotherFinger, true);
     if (!held) return;
     held = false;
+    if (rising !== null) cancelAnimationFrame(rising);
+    rising = null;
     delete el.dataset.held;
     if (backHome) marker.setLngLat(home);
-    hooks.onDrop();
+    hooks.onDrop(!backHome);
+  };
+  /** Stand the tower above the finger. */
+  const standAt = (finger: Pt) => {
+    const lift = Math.min(1, (performance.now() - liftedAt) / LIFT_MS);
+    const horizon = horizonRow(map.getPitch(), map.getVerticalFieldOfView(), map.getCanvas().clientHeight);
+    marker.setLngLat(
+      map.unproject([
+        finger.x + grab.x * (1 - lift),
+        Math.max(horizon + 14, finger.y + grab.y * (1 - lift) - LIFT_PX * lift),
+      ])
+    );
+    hooks.onMove();
+    return lift;
+  };
+  const rise = () => {
+    rising = null;
+    if (standAt(samples[samples.length - 1]) < 1) rising = requestAnimationFrame(rise);
   };
   const pickUp = () => {
     timer = null;
     held = true;
+    wandered = false;
     home = marker.getLngLat();
     const foot = map.project(home);
     grab = { x: foot.x - start.x, y: foot.y - start.y };
@@ -182,6 +253,8 @@ export function attachHoldToMove(map: maplibregl.Map, marker: maplibregl.Marker,
     el.dataset.held = 'true';
     navigator.vibrate?.(12);
     hooks.onPickUp();
+    liftedAt = performance.now();
+    rising = requestAnimationFrame(rise);
   };
   // Two fingers mean the map is being pinched, wherever the second one lands
   const onAnotherFinger = (e: TouchEvent) => {
@@ -203,6 +276,7 @@ export function attachHoldToMove(map: maplibregl.Map, marker: maplibregl.Marker,
     (e) => {
       if (e.touches.length !== 1) return;
       start = at(e.touches[0]);
+      samples = [{ ...start, t: e.timeStamp }];
       stopWaiting();
       window.addEventListener('touchstart', onAnotherFinger, { capture: true, passive: true });
       startStamp = e.timeStamp;
@@ -227,6 +301,8 @@ export function attachHoldToMove(map: maplibregl.Map, marker: maplibregl.Marker,
     (e) => {
       const p = at(e.touches[0]);
       const travelled = Math.hypot(p.x - start.x, p.y - start.y);
+      samples.push({ ...p, t: e.timeStamp });
+      if (samples.length > 40) samples.shift();
       if (!held) {
         if (travelled > HOLD_SLOP_PX) stopWaiting();
         return;
@@ -237,16 +313,8 @@ export function attachHoldToMove(map: maplibregl.Map, marker: maplibregl.Marker,
         return;
       }
       e.preventDefault();
-      // Rises out from under the fingertip as the finger sets off, so nothing jumps
-      const lift = Math.min(1, travelled / 70);
-      const horizon = horizonRow(map.getPitch(), map.getVerticalFieldOfView(), map.getCanvas().clientHeight);
-      marker.setLngLat(
-        map.unproject([
-          p.x + grab.x * (1 - lift),
-          Math.max(horizon + 14, p.y + grab.y * (1 - lift) - LIFT_PX * lift),
-        ])
-      );
-      hooks.onMove();
+      if (travelled > HOLD_SLOP_PX) wandered = true;
+      if (rising === null) standAt(p);
     },
     { passive: false }
   );
@@ -254,6 +322,15 @@ export function attachHoldToMove(map: maplibregl.Map, marker: maplibregl.Marker,
   el.addEventListener('touchend', (e) => {
     // Keeps the tap that would follow from opening the tower's settings
     if (held && e.cancelable) e.preventDefault();
+    if (held) {
+      if (!wandered) {
+        letGo(true);
+        hooks.onSlowTap();
+        return;
+      }
+      liftedAt = -Infinity;
+      standAt(restingPoint(samples, e.timeStamp));
+    }
     letGo();
   });
   el.addEventListener('touchcancel', () => letGo(true));

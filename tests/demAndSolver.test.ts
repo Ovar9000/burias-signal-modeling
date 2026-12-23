@@ -237,7 +237,7 @@ describe('Pre-baked DEM Binaries, Contours & Incremental RF Solver Parity', () =
     expect(classes.has('track')).toBe(true);
   });
 
-  it('decodes pre-baked BRF2 initial RF snapshot quickly with exact 7% -> 10% scorecard parity', async () => {
+  it('decodes pre-baked BRF2 initial RF snapshot quickly with exact 14% -> 16% scorecard parity', async () => {
     const raw = fs.readFileSync(path.join(DATA_DIR, 'burias-initial-rf.brf'));
     const t0 = performance.now();
     const snap = await decodeBrfBuffer(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
@@ -256,7 +256,7 @@ describe('Pre-baked DEM Binaries, Contours & Incremental RF Solver Parity', () =
     expect(maxAfter).toBeGreaterThan(-75);
 
     const summary = coverageSummary(snap.served);
-    expect(summary.before).toBe(7);
-    expect(summary.after).toBe(10);
+    expect(summary.before).toBe(14);
+    expect(summary.after).toBe(16);
   });
 });

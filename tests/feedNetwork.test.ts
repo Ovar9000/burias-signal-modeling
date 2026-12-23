@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createStandardSiteSectors, FEED_DISH, FEED_SOURCE_PRESETS, STANDARD_SITE } from '../src/data/presets';
+import { createStandardSiteSectors, EXISTING_FEED_SITES, FEED_DISH, FEED_SOURCE_PRESETS, STANDARD_SITE } from '../src/data/presets';
 import { analyzeBackhaulLink, backhaulSampleCount, calcDishGainDbi, calcLinkAvailabilityPct } from '../src/rf/backhaul';
 import { DEFAULT_K_FACTOR } from '../src/rf/constants';
 import { decodeBdemBuffer, sampleDemElevation, type DemGrid } from '../src/rf/demLoader';
@@ -41,6 +41,7 @@ const tower = (id: string, lng: number, lat: number, heightAglM = 30): ProposedT
 
 const ALPHA = tower('alpha', 123.0055, 13.1165); // ridge above Poblacion
 const BRAVO = tower('bravo', 123.0425, 13.0385); // valley floor
+const MAPANIQUE = tower('mapanique', 123.06042, 13.03958); // behind the hills
 
 describe('Feed network: where each tower gets its signal from', () => {
   let dem: DemGrid;
@@ -70,18 +71,35 @@ describe('Feed network: where each tower gets its signal from', () => {
     expect(run().status).toBe('blocked');
   });
 
-  it('feeds a ridge tower directly and a valley tower through a relay both ends can see', () => {
-    const net = solveFeedNetwork({ dem, towers: [ALPHA, BRAVO], settings: SETTINGS });
+  it('feeds both starter towers straight from the mast on the Bolod hill, whatever its height', () => {
+    const mast = EXISTING_FEED_SITES.find((s) => s.id === 'existing-bolod-mast')!;
+    const assumed = mast.heightAglM;
+    try {
+      for (const height of [15, 20, assumed, 30]) {
+        mast.heightAglM = height; // not known, so the plan must not hang on it
+        const net = solveFeedNetwork({ dem, towers: [ALPHA, BRAVO], settings: SETTINGS });
+        for (const f of [net.feeds.alpha, net.feeds.bravo]) {
+          expect(f.status, `${f.towerId} at ${height} m`).toBe('clear');
+          expect(f.relay).toBeNull();
+          expect(f.hops[f.hops.length - 1].from.id).toBe(mast.id);
+        }
+      }
+    } finally {
+      mast.heightAglM = assumed;
+    }
+  });
+
+  it('feeds a ridge tower directly and a hidden tower through a relay both ends can see', () => {
+    const net = solveFeedNetwork({ dem, towers: [ALPHA, MAPANIQUE], settings: SETTINGS });
     const a = net.feeds.alpha;
     expect(a.status).toBe('clear');
     expect(a.relay).toBeNull();
-    expect(a.hops[a.hops.length - 1].from.id).toBe('existing-poblacion');
 
-    const b = net.feeds.bravo;
+    const b = net.feeds.mapanique;
     expect(b.status).toBe('clear');
     expect(b.relay).not.toBeNull();
     expect(sampleDemElevation(dem, b.relay!.lng, b.relay!.lat)).toBeGreaterThan(60);
-    expect(b.directHeightM === null || b.directHeightM > BRAVO.heightAglM).toBe(true);
+    expect(b.directHeightM === null || b.directHeightM > MAPANIQUE.heightAglM).toBe(true);
 
     for (const f of [a, b]) {
       expect(f.hops[0].from.kind).toBe('source'); // always traced back to the mainland

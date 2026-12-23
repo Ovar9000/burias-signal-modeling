@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect } from 'react';
 import { BarangayScorecard } from './components/BarangayScorecard';
 import { FloatingHud } from './components/FloatingHud';
 import { SignalLegend } from './components/SignalLegend';
+import { MoveNotice, PrecisePlacement } from './components/PrecisePlacement';
 import { StatusBanner } from './components/StatusBanner';
 import { MapViewport } from './map/MapViewport';
 import { useSimStore } from './store/useSimStore';
@@ -53,6 +54,7 @@ export function App() {
 
       if (e.key === 'Escape') {
         if (st.helpOpen) st.setHelpOpen(false);
+        else if (st.preciseTowerId) st.finishPreciseMove(false);
         else if (st.placementMode) st.setPlacementMode(false);
         else if (st.backhaulOpen) st.setBackhaulOpen(false);
         else if (st.inspectorPanel !== 'none') st.selectTower(null);
@@ -89,6 +91,8 @@ export function App() {
       <MapViewport />
       <FloatingHud />
       <StatusBanner />
+      <PrecisePlacement />
+      <MoveNotice />
       <SignalLegend />
       <BarangayScorecard />
       <Suspense fallback={null}>
