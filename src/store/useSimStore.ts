@@ -8,6 +8,7 @@ import {
   type CameraPreset,
 } from '../data/presets';
 import { DEFAULT_K_FACTOR } from '../rf/constants';
+import { isPhone, isShort } from '../ui/phoneLayout';
 import type { DemGrid } from '../rf/demLoader';
 import type { CoverageResult, SolverBackend } from '../rf/gpuSolver';
 import type {
@@ -340,7 +341,14 @@ export const useSimStore = create<SimState>((set, get) => ({
     if (!open) markHelpSeen();
     set({ helpOpen: open });
   },
-  setPlacementMode: (active) => set({ placementMode: active }),
+  setPlacementMode: (active) =>
+    // On a phone an open panel would cover the place to tap
+    set({
+      placementMode: active,
+      ...(active && (isPhone() || isShort())
+        ? { inspectorPanel: 'none' as const, leftPanelOpen: false, backhaulOpen: false }
+        : {}),
+    }),
   setComparisonMode: (mode) => set({ comparisonMode: mode }),
   setBasemapStyle: (style) => set({ basemapStyle: style }),
 

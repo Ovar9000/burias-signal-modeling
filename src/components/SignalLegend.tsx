@@ -9,7 +9,7 @@ export function SignalLegend() {
   return (
     <aside
       aria-label="Map color key"
-      className="no-print fixed left-4 bottom-4 max-[1260px]:bottom-[76px] z-25 instrument-surface px-4 py-2.5 text-[12px] max-md:hidden"
+      className="no-print fixed left-4 bottom-4 max-[1260px]:bottom-[76px] z-25 instrument-surface px-4 py-2.5 text-[12px] phone:hidden short:hidden"
     >
       <div className="flex items-center gap-4">
         {SIGNAL_LEVELS.map((l) => (

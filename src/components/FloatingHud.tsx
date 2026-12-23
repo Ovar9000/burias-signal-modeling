@@ -10,9 +10,11 @@ import {
   Waypoints,
 } from 'lucide-react';
 import { useSimStore } from '../store/useSimStore';
+import { VIEWS } from '../ui/views';
+import { PhoneBar } from './PhoneBar';
 import { SegmentedControl } from './ui/Controls';
 
-/** Top bar (tools) and bottom bar (Today vs. New towers and where to look). */
+/** Top bar (tools) and bottom bar (Today vs. New towers and where to look). On phones the tools are in PhoneBar. */
 export function FloatingHud() {
   const uiTheme = useSimStore((s) => s.uiTheme);
   const inspectorPanel = useSimStore((s) => s.inspectorPanel);
@@ -36,11 +38,11 @@ export function FloatingHud() {
   return (
     <>
       {/* Brand & primary tools */}
-      <header className="no-print pointer-events-none fixed top-3.5 left-4 right-4 z-30 flex items-center justify-between gap-3 max-[700px]:flex-wrap max-[700px]:gap-2">
-        <div className="pointer-events-auto instrument-surface pl-3.5 pr-1.5 py-1.5 flex items-center gap-2.5 shrink-0">
-          <div className="flex items-center gap-2.5">
+      <header className="no-print pointer-events-none title-row fixed top-3.5 left-4 right-4 z-30 flex items-center justify-between gap-3 phone:gap-1.5">
+        <div className="pointer-events-auto instrument-surface pl-3.5 pr-1.5 py-1.5 pointer-coarse:py-0.5 phone:p-0 phone:pl-3 short:p-0 short:pl-3 flex items-center gap-2.5 phone:gap-0.5 shrink-0">
+          <div className="flex items-center gap-2.5 phone:gap-2">
             <SpireMark />
-            <span className="chart-title text-[15.5px] font-semibold whitespace-nowrap">Burias signal atlas</span>
+            <span className="chart-title text-[15.5px] phone:text-[14.5px] font-semibold whitespace-nowrap">Burias signal atlas</span>
           </div>
 
           <button
@@ -54,38 +56,40 @@ export function FloatingHud() {
           </button>
         </div>
 
-        <nav aria-label="Main actions" className="pointer-events-auto shrink-0">
-          <div className="instrument-surface p-1.5 flex items-center gap-1">
-            <CommandButton
-              icon={<RadioTower className="w-3.5 h-3.5" />}
-              label={`Towers (${towerCount})`}
-              title="Open tower settings to edit height, design, band, and antennas"
-              active={inspectorPanel === 'tower'}
-              onClick={() => setInspectorPanel(inspectorPanel === 'tower' ? 'none' : 'tower')}
-            />
-            <CommandButton
-              icon={<Plus className="w-3.5 h-3.5" />}
-              label="Add tower"
-              title="Add a new tower, then click on the map to place it (shortcut: 1)"
-              active={placementMode}
-              primary
-              onClick={() => setPlacementMode(!placementMode)}
-            />
-            <CommandButton
-              icon={<Waypoints className="w-3.5 h-3.5" />}
-              label="Signal source"
-              title="See where each tower gets its signal from (shortcut: 2)"
-              active={backhaulOpen}
-              onClick={() => setBackhaulOpen(!backhaulOpen)}
-            />
-            <CommandButton
-              icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
-              label="Map settings"
-              title="Weather, map style, boundaries, roads and existing towers"
-              active={inspectorPanel === 'layers'}
-              onClick={() => setInspectorPanel(inspectorPanel === 'layers' ? 'none' : 'layers')}
-            />
-            <div className="h-4 w-px bg-[var(--glass-border-strong)] mx-0.5" />
+        <nav aria-label="Tools" className="pointer-events-auto shrink-0">
+          <div className="instrument-surface p-1.5 pointer-coarse:p-0.5 phone:p-0 short:p-0 flex items-center gap-1 phone:gap-0 short:gap-0">
+            <div className="contents phone:hidden short:hidden">
+              <CommandButton
+                icon={<RadioTower className="w-3.5 h-3.5" />}
+                label={`Towers (${towerCount})`}
+                title="Open tower settings to edit height, design, band, and antennas"
+                active={inspectorPanel === 'tower'}
+                onClick={() => setInspectorPanel(inspectorPanel === 'tower' ? 'none' : 'tower')}
+              />
+              <CommandButton
+                icon={<Plus className="w-3.5 h-3.5" />}
+                label="Add tower"
+                title="Add a new tower, then click on the map to place it (shortcut: 1)"
+                active={placementMode}
+                primary
+                onClick={() => setPlacementMode(!placementMode)}
+              />
+              <CommandButton
+                icon={<Waypoints className="w-3.5 h-3.5" />}
+                label="Signal source"
+                title="See where each tower gets its signal from (shortcut: 2)"
+                active={backhaulOpen}
+                onClick={() => setBackhaulOpen(!backhaulOpen)}
+              />
+              <CommandButton
+                icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
+                label="Map settings"
+                title="Weather, map style, boundaries, roads and existing towers"
+                active={inspectorPanel === 'layers'}
+                onClick={() => setInspectorPanel(inspectorPanel === 'layers' ? 'none' : 'layers')}
+              />
+              <div className="h-4 w-px bg-[var(--glass-border-strong)] mx-0.5" />
+            </div>
             <CommandButton
               icon={<CircleHelp className="w-3.5 h-3.5" />}
               label="Help"
@@ -107,7 +111,8 @@ export function FloatingHud() {
       </header>
 
       {/* What to show, and where to look */}
-      <div className="no-print pointer-events-none fixed bottom-4 inset-x-4 z-30 flex justify-center">
+      <PhoneBar />
+      <div className="no-print pointer-events-none fixed bottom-4 inset-x-4 z-30 flex justify-center phone:hidden short:hidden">
         <div className="pointer-events-auto instrument-surface p-1.5 flex items-center gap-2 flex-wrap justify-center">
           <SegmentedControl
             ariaLabel="Show today's signal or with the new towers"
@@ -118,13 +123,8 @@ export function FloatingHud() {
               { value: 'after', label: 'With new towers' },
             ]}
           />
-          <div className="flex items-center gap-0.5 pl-2 max-sm:hidden border-l border-[var(--glass-border-strong)]">
-            {[
-              { id: 'eye-level', label: 'Eye-level', title: 'Stand on the ridge. Press again for the town towers (shortcut: E)' },
-              { id: 'san-pascual', label: 'San Pascual', title: 'Move the view: San Pascual' },
-              { id: 'burias-claveria', label: 'Whole island', title: 'Move the view: Whole island' },
-              { id: 'regional-300km', label: 'Region', title: 'Move the view: Region' },
-            ].map((v) => {
+          <div className="flex items-center gap-0.5 pl-2 border-l border-[var(--glass-border-strong)]">
+            {VIEWS.map((v) => {
               const isEyeLevel = v.id === 'eye-level';
               const isActive = isEyeLevel
                 ? activeCameraPresetId.startsWith('eye-level')
@@ -162,7 +162,7 @@ function SpireMark() {
       viewBox="0 0 20 20"
       fill="none"
       aria-hidden="true"
-      className="shrink-0"
+      className="shrink-0 max-[349px]:hidden"
     >
       <path
         d="M10 2.5L13.5 17.5H6.5L10 2.5Z"

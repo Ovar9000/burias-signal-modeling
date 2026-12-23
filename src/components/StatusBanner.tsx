@@ -1,5 +1,6 @@
 import { MousePointerClick } from 'lucide-react';
 import { useSimStore } from '../store/useSimStore';
+import { isTouch } from '../ui/phoneLayout';
 
 /**
  * Tells the viewer what to do while placing a tower. The rest of the time it only speaks to screen
@@ -13,7 +14,9 @@ export function StatusBanner() {
 
   const towers = `${towerCount} new tower${towerCount === 1 ? '' : 's'}`;
   const text = placementMode
-    ? 'Click on the island to place the new tower. Press Esc to cancel.'
+    ? isTouch()
+      ? 'Tap the island where the new tower should stand.'
+      : 'Click on the island to place the new tower. Press Esc to cancel.'
     : comparisonMode === 'before'
     ? 'Showing predicted signal today, from existing towers only.'
     : `Showing predicted signal with ${towers} added.`;
@@ -24,7 +27,7 @@ export function StatusBanner() {
       aria-live="polite"
       className={
         placementMode
-          ? 'no-print pointer-events-none fixed top-[74px] inset-x-4 z-30 flex justify-center'
+          ? 'no-print pointer-events-none below-title fixed top-[74px] inset-x-4 z-30 flex justify-center'
           : 'sr-only'
       }
     >
@@ -37,6 +40,15 @@ export function StatusBanner() {
       >
         {placementMode && <MousePointerClick className="w-4 h-4 shrink-0 text-[var(--accent-brass)]" />}
         <span>{text}</span>
+        {placementMode && (
+          <button
+            type="button"
+            onClick={() => useSimStore.getState().setPlacementMode(false)}
+            className="hidden pointer-coarse:inline-flex items-center pointer-events-auto -mr-2 px-3 rounded-[8px] bg-[var(--glass-surface-hover)] font-semibold"
+          >
+            Cancel
+          </button>
+        )}
         {isSolving && !placementMode && <span> updating</span>}
       </div>
     </div>

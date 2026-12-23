@@ -27,6 +27,7 @@ import type {
   TowerStructureType,
 } from '../types/rf';
 import { describeFeed, FEED_STATUS, shortTowerName } from '../ui/feedText';
+import { isTouch } from '../ui/phoneLayout';
 import { describeBusyHour, describeService } from '../ui/servedText';
 import {
   AccordionSection,
@@ -35,6 +36,7 @@ import {
   SegmentedControl,
   ToggleRow,
 } from './ui/Controls';
+import { useSheet } from './ui/Sheet';
 
 const fieldLabel = 'text-[12.5px] font-medium text-[var(--ink-primary)]';
 const hintText = 'text-[11px] text-[var(--ink-muted)] leading-snug';
@@ -112,6 +114,8 @@ export function LeftPanel() {
   const basemapStyle = useSimStore((s) => s.basemapStyle);
   const setBasemapStyle = useSimStore((s) => s.setBasemapStyle);
 
+  const { sheet, handle } = useSheet<HTMLElement>(() => selectTower(null));
+
   if (inspectorPanel === 'none') return null;
 
   const selectedTower =
@@ -174,12 +178,16 @@ export function LeftPanel() {
 
   return (
     <aside
+      {...sheet}
       aria-label={inspectorPanel === 'tower' ? 'Tower settings' : 'Map settings'}
-      className="panel-enter no-print fixed top-[70px] max-[700px]:top-[122px] left-4 z-25 w-[312px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-176px)] md:max-[1330px]:max-h-[calc(100vh-236px)] min-h-[200px] instrument-surface flex flex-col overflow-hidden"
+      className="panel-enter panel-sheet no-print fixed top-[70px] left-4 z-25 w-[312px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-176px)] max-[1330px]:max-h-[calc(100dvh-236px)] min-h-[200px] instrument-surface flex flex-col overflow-hidden"
       style={{ '--enter-x': '-14px' } as React.CSSProperties}
     >
       {/* Header */}
-      <div className="px-4 py-2.5 border-b border-[var(--glass-border)] flex items-center justify-between gap-2 shrink-0">
+      <div
+        {...handle}
+        className="sheet-handle px-4 py-2.5 border-b border-[var(--glass-border)] flex items-center justify-between gap-2 shrink-0"
+      >
         <span className="text-[13.5px] font-semibold tracking-tight text-[var(--ink-primary)]">
           {inspectorPanel === 'tower' ? 'Tower settings' : 'Map settings'}
         </span>
@@ -237,7 +245,8 @@ export function LeftPanel() {
                 <span className="font-mono-num text-[var(--ink-secondary)]">
                   {selectedTower.groundElevationM} m
                 </span>{' '}
-                above sea level. Drag its pin on the map to relocate.
+                above sea level.{' '}
+                {isTouch() ? 'To move it, hold its label on the map, then drag.' : 'Drag its pin on the map to relocate.'}
               </p>
               <button
                 type="button"

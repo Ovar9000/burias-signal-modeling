@@ -43,9 +43,11 @@ import {
   type TerrainLook,
 } from './terrainVisuals';
 import type { ThreeTowerLayer } from './ThreeTowerLayer';
+import { attachHoldToMove, horizonRow } from './touchControls';
 import { applyPixelRatio, applyTerrain, shrinkDemForDrawing, TERRAIN_SOURCE_ID } from './mapQuality';
 import { attachEnhancedMapControls, type CameraControlHandle } from './mapControls';
 import { MapUnavailable } from '../components/MapUnavailable';
+import { aimAt, clearView, type ClearView } from '../ui/phoneLayout';
 import { FrameGovernor, pixelRatioFor } from '../perf/quality';
 import { useQualityStore } from '../perf/useQualityStore';
 import { CameraControlDock } from '../components/CameraControlDock';
@@ -360,6 +362,17 @@ function isStartingLook(): boolean {
   );
 }
 
+/** On a phone: the part of the map an open panel leaves in view, and how far off the middle to aim for it. */
+function besidePanel(map: maplibregl.Map, pitchDeg: number): { view: ClearView; aim: [number, number] } | null {
+  const { inspectorPanel, backhaulOpen } = useSimStore.getState();
+  const panelWidth = backhaulOpen ? 408 : inspectorPanel !== 'none' ? 312 : 0;
+  const { clientWidth: w, clientHeight: h } = map.getContainer();
+  const view = clearView(w, h, panelWidth);
+  if (!view) return null;
+  if (panelWidth === 0) return { view, aim: [0, 0] };
+  return { view, aim: aimAt(view, w, h, horizonRow(pitchDeg, map.getVerticalFieldOfView(), h)) };
+}
+
 /** Take away the still picture index.html shows while the map loads. */
 function dismissPoster(): void {
   document.getElementById('poster')?.classList.add('is-done');
@@ -462,6 +475,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
 
   const proposedTowers = useSimStore((s) => s.proposedTowers);
   const selectedTowerId = useSimStore((s) => s.selectedTowerId);
+  const inspectorPanel = useSimStore((s) => s.inspectorPanel);
   const highlightedBarangayId = useSimStore((s) => s.highlightedBarangayId);
   const rfEnv = useSimStore((s) => s.rfEnv);
   const demGrid = useSimStore((s) => s.demGrid);
@@ -1661,10 +1675,33 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
       zoom: cameraRequest.zoom,
       pitch: cameraRequest.pitch,
       bearing: cameraRequest.bearing,
+      offset: besidePanel(map, cameraRequest.pitch)?.aim ?? [0, 0],
       duration: 1100,
       essential: true,
     });
   }, [cameraRequest]);
+
+  // 3b. On a phone the tower settings cover half of the map: keep the chosen tower in the other half
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || inspectorPanel !== 'tower' || !selectedTowerId) return;
+    const beside = besidePanel(map, map.getPitch());
+    if (!beside) return;
+    // Something else is already moving the camera to where it should be
+    if (map.isMoving()) return;
+    const tower = useSimStore.getState().proposedTowers.find((t) => t.id === selectedTowerId);
+    if (!tower) return;
+    const { left, top, right, bottom } = beside.view;
+    const { x, y } = map.project([tower.lng, tower.lat]);
+    // Its label stands above it and reaches about 70 pixels to either side
+    if (y > top + 55 && y < bottom - 16 && x > left + 60 && x < right - 60) return;
+    map.easeTo({
+      center: [tower.lng, tower.lat],
+      offset: beside.aim,
+      duration: 500,
+      essential: true,
+    });
+  }, [inspectorPanel, selectedTowerId]);
 
   // 4. Sync terrain exaggeration, basemap (Dark Topo / Relief / Satellite) & Light/Dark sky
   useEffect(() => {
@@ -2490,6 +2527,21 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
     const { clientWidth: w, clientHeight: h } = map.getContainer();
     const st = useSimStore.getState();
     const wide = w > 900;
+    const beside = besidePanel(map, 60);
+    if (beside) {
+      // The fit is worked out for a map seen from above; tilted, the path takes up about half the height
+      const { left, top, right, bottom } = beside.view;
+      const sides = Math.max(24, (w - (right - left)) / 2 + 40);
+      const ends = Math.max(0, (h - (bottom - top - 50) * 1.8) / 2);
+      const cam = map.cameraForBounds(bounds, {
+        padding: { top: ends, bottom: ends, left: sides, right: sides },
+        bearing: -14,
+        maxZoom: 12.6,
+      });
+      const [x, y] = beside.aim;
+      if (cam) map.flyTo({ ...cam, pitch: 60, bearing: -14, offset: [x, y + 20], duration: 1500, essential: true });
+      return;
+    }
     const cam = map.cameraForBounds(bounds, {
       padding: {
         top: 130,
@@ -2579,13 +2631,12 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
           .setLngLat([tower.lng, tower.lat])
           .addTo(map);
 
-        marker.on('dragstart', () => {
-          useSimStore.getState().selectTower(tower.id);
+        const onDragStart = () => {
           transientDragState.isDragging = true;
           transientDragState.draggingTowerId = tower.id;
-        });
+        };
 
-        marker.on('drag', () => {
+        const onDrag = () => {
           const ll = marker!.getLngLat();
           const st = useSimStore.getState();
           const elev = sampleDemElevation(visualDemRef.current ?? st.demGrid, ll.lng, ll.lat);
@@ -2610,15 +2661,31 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
             triggerGpuSolve(192, { diffStepM: 50, diffMaxSteps: 160 });
             solveFeeds();
           }
-        });
+        };
 
-        marker.on('dragend', () => {
+        const onDragEnd = () => {
           const ll = marker!.getLngLat();
           const st = useSimStore.getState();
           const elev = sampleDemElevation(visualDemRef.current ?? st.demGrid, ll.lng, ll.lat);
           transientDragState.isDragging = false;
           transientDragState.draggingTowerId = null;
           st.moveTower(tower.id, ll.lng, ll.lat, elev);
+        };
+
+        marker.on('dragstart', () => {
+          useSimStore.getState().selectTower(tower.id);
+          onDragStart();
+        });
+        marker.on('drag', onDrag);
+        marker.on('dragend', onDragEnd);
+        attachHoldToMove(map, marker, {
+          onPickUp: () => {
+            // Not selectTower: on a phone its settings would cover the map being moved over
+            useSimStore.setState({ selectedTowerId: tower.id });
+            onDragStart();
+          },
+          onMove: onDrag,
+          onDrop: onDragEnd,
         });
 
         towerMarkersRef.current.set(tower.id, marker);
@@ -2727,7 +2794,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
   }, [mapLoaded, populationServed, comparisonMode]);
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden">
+    <div className="relative h-full w-full overflow-hidden">
       <div ref={containerRef} className="map-stage h-full w-full" aria-label="Burias Island 3D RF Simulation Map" />
       <CameraControlDock
         mapRef={mapRef}

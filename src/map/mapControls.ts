@@ -1,5 +1,6 @@
 import type * as maplibregl from 'maplibre-gl';
 import { useSimStore } from '../store/useSimStore';
+import { tuneTouchGestures } from './touchControls';
 
 export interface CameraControlHandle {
   /** Remembered 3D pitch used when toggling 2D -> 3D */
@@ -41,6 +42,7 @@ function isTypingTarget(el: EventTarget | null): boolean {
  *  - Continuous 60 FPS keyboard drone glide (WASD / Arrow keys, Shift boost, Q/Z orbit, R/F tilt,
  *    +/- zoom, T 2D/3D toggle, N align North keeping 3D tilt). Runs rAF ONLY while a key or coast
  *    is active (zero idle overhead).
+ *  - Fingers: MapLibre's own gestures, adjusted in touchControls.ts.
  */
 export function attachEnhancedMapControls(
   map: maplibregl.Map,
@@ -54,6 +56,7 @@ export function attachEnhancedMapControls(
   map.scrollZoom.setZoomRate(1 / 110);
   map.dragRotate.enable();
   map.touchPitch.enable();
+  tuneTouchGestures(map);
 
   let last3dPitch = clamp(map.getPitch() >= 18 ? map.getPitch() : 62, 35, 84);
 

@@ -1,5 +1,43 @@
 @import "tailwindcss";
 
+/* A phone held upright, and a phone on its side. Keep in step with src/ui/phoneLayout.ts */
+@custom-variant phone {
+  @media ((width < 48rem) and (height >= 30rem)), (width < 35rem) {
+    @slot;
+  }
+}
+@custom-variant short {
+  @media (width >= 35rem) and (height < 30rem) {
+    @slot;
+  }
+}
+
+:root {
+  /* Clear of notches, rounded corners and the system's own bar */
+  --edge-top: max(8px, env(safe-area-inset-top, 0px));
+  --edge-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  --edge-left: max(8px, env(safe-area-inset-left, 0px));
+  --edge-right: max(8px, env(safe-area-inset-right, 0px));
+  /* From the bottom of the screen to just above the phone's button bar, and above the row over it */
+  --over-bar: calc(var(--edge-bottom) + 70px);
+  --over-row: calc(var(--over-bar) + 66px);
+}
+
+@layer base {
+  /* Fingertips need more room than a mouse pointer */
+  @media (pointer: coarse) {
+    :where(button, select, input, [role="button"]):where(:not(.spatial-pin-brgy, .maplibregl-map button)) {
+      min-block-size: 44px;
+      min-inline-size: 44px;
+    }
+    :where(button[aria-label]:has(> svg:only-child)) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+  }
+}
+
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
@@ -170,6 +208,111 @@ html[data-quality]:not([data-quality="high"]) * {
   }
 }
 
+/* The browser keeps its own gestures (pull to reload, double-tap zoom) away from the map and its buttons.
+   Text in panels can still be enlarged with two fingers. */
+html,
+body {
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.title-row,
+.phone-bar,
+.camera-dock {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+@media ((width < 48rem) and (height >= 30rem)), (width < 35rem) {
+  .title-row {
+    top: var(--edge-top);
+    left: var(--edge-left);
+    right: var(--edge-right);
+  }
+  .below-title {
+    top: calc(var(--edge-top) + 54px);
+    left: var(--edge-left);
+    right: var(--edge-right);
+  }
+  .phone-bar {
+    left: var(--edge-left);
+    right: var(--edge-right);
+    bottom: var(--edge-bottom);
+  }
+  .camera-dock {
+    right: var(--edge-right);
+    bottom: var(--over-row);
+  }
+
+  /* Side panels become sheets that leave the upper part of the map in view (src/components/ui/Sheet.tsx) */
+  .panel-sheet {
+    inset: auto var(--edge-right) var(--over-bar) var(--edge-left);
+    width: auto;
+    max-width: none;
+    min-height: 0;
+    max-height: none;
+    height: calc(57dvh - var(--over-bar));
+    transition:
+      height 260ms var(--ease-spatial),
+      opacity 200ms var(--ease-spatial),
+      translate 260ms var(--ease-spatial);
+  }
+  .panel-sheet[data-tall="true"] {
+    height: calc(100dvh - var(--over-bar) - var(--edge-top) - 54px);
+  }
+  .sheet-handle {
+    position: relative;
+    padding-top: 14px;
+    touch-action: none;
+    cursor: grab;
+  }
+  .sheet-handle::before {
+    content: "";
+    position: absolute;
+    top: 7px;
+    left: 50%;
+    width: 36px;
+    height: 4px;
+    margin-left: -18px;
+    border-radius: 999px;
+    background: var(--glass-border-strong);
+  }
+}
+
+@media (width >= 35rem) and (height < 30rem) {
+  .title-row {
+    top: var(--edge-top);
+    left: var(--edge-left);
+    right: var(--edge-right);
+  }
+  /* Between the title and the tools on the same row */
+  .below-title {
+    top: var(--edge-top);
+    left: calc(var(--edge-left) + 248px);
+    right: calc(var(--edge-right) + 98px);
+  }
+  .phone-bar {
+    left: var(--edge-left);
+    right: var(--edge-right);
+    bottom: var(--edge-bottom);
+  }
+  .camera-dock {
+    right: var(--edge-right);
+    bottom: var(--over-bar);
+  }
+  .panel-sheet {
+    top: calc(var(--edge-top) + 52px);
+    bottom: var(--over-bar);
+    left: var(--edge-left);
+    max-width: 50vw;
+    min-height: 0;
+    max-height: none;
+  }
+}
+
 /* Panels settle in from the edge they belong to */
 .panel-enter {
   opacity: 1;
@@ -183,6 +326,15 @@ html[data-quality]:not([data-quality="high"]) * {
   .panel-enter {
     opacity: 0;
     translate: var(--enter-x, 0) var(--enter-y, 0);
+  }
+}
+
+@media ((width < 48rem) and (height >= 30rem)), (width < 35rem) {
+  @starting-style {
+    .panel-sheet {
+      opacity: 0;
+      translate: 0 40px;
+    }
   }
 }
 
@@ -256,6 +408,31 @@ input[type="range"].hairline-slider::-moz-range-thumb {
   background: var(--thumb-bg);
   border: 1.5px solid var(--thumb-ring);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+@media (pointer: coarse) {
+  input[type="range"].hairline-slider {
+    height: 44px;
+    margin-block: -6px;
+    /* Sideways moves the slider, up and down scrolls the panel */
+    touch-action: pan-y;
+  }
+  input[type="range"].hairline-slider::-webkit-slider-runnable-track {
+    height: 5px;
+  }
+  input[type="range"].hairline-slider::-webkit-slider-thumb {
+    width: 24px;
+    height: 24px;
+    margin-top: -9.5px;
+  }
+  input[type="range"].hairline-slider::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+  }
+  /* Phones zoom the whole page into a text box with smaller letters than this */
+  input:not([type="range"]) {
+    font-size: 16px;
+  }
 }
 
 /* Switch */
@@ -352,10 +529,23 @@ dialog.rf-modal::backdrop {
   align-items: center;
   cursor: grab;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .spatial-pin-tower:active {
   cursor: grabbing;
+}
+
+/* Picked up by a finger: grows a little and stands taller, so the fingertip does not hide where it lands */
+.spatial-pin-tower[data-held] .spatial-pin-callout {
+  border-color: var(--accent-brass);
+  scale: 1.12;
+}
+
+.spatial-pin-tower[data-held] .spatial-pin-anchor {
+  background: var(--accent-brass);
+  box-shadow: 0 0 0 7px var(--accent-brass-soft);
 }
 
 .spatial-pin-callout {
@@ -421,6 +611,14 @@ dialog.rf-modal::backdrop {
   line-height: 1.25;
   white-space: nowrap;
   transition: background-color 160ms var(--ease-spatial);
+}
+
+@media (pointer: coarse) {
+  .spatial-pin-brgy::after {
+    content: "";
+    position: absolute;
+    inset: -10px -6px -4px;
+  }
 }
 
 .spatial-pin-brgy:hover .spatial-brgy-pill {
@@ -523,6 +721,34 @@ dialog.rf-modal::backdrop {
 
 .maplibregl-ctrl-bottom-right .maplibregl-ctrl {
   margin: 0 !important;
+}
+
+@media ((width < 48rem) and (height >= 30rem)), (width < 35rem) {
+  .maplibregl-ctrl-bottom-right {
+    right: calc(var(--edge-right) + 8px) !important;
+    bottom: calc(var(--over-bar) + 14px) !important;
+  }
+}
+
+@media (width < 24rem), ((width >= 35rem) and (height < 30rem)) {
+  .maplibregl-ctrl-scale {
+    display: none;
+  }
+}
+
+@media (width >= 35rem) and (height < 30rem) {
+  .maplibregl-ctrl-bottom-right {
+    right: calc(var(--edge-right) + 60px) !important;
+    bottom: calc(var(--over-bar) + 8px) !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .maplibregl-ctrl-attrib-button::before {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
 }
 
 .maplibregl-ctrl-attrib.maplibregl-compact {
