@@ -44,6 +44,11 @@ export interface QualityProfile {
   hillshade: boolean;
   /** Shortest gap between two passes that hide overlapping place names. */
   declutterMs: number;
+  /** Raindrops in the heaviest weather, and how often the rain is redrawn. It has its own light canvas. */
+  rainDrops: number;
+  rainFps: number;
+  /** Clouds in bad weather: with small detail, without it, or not at all. */
+  clouds: 'fine' | 'plain' | 'none';
 }
 
 const PROFILES: Record<QualityTier, QualityProfile> = {
@@ -59,6 +64,9 @@ const PROFILES: Record<QualityTier, QualityProfile> = {
     groundDivisor: 1,
     hillshade: true,
     declutterMs: 0,
+    rainDrops: 1500,
+    rainFps: 60,
+    clouds: 'fine',
   },
   medium: {
     tier: 'medium',
@@ -72,6 +80,9 @@ const PROFILES: Record<QualityTier, QualityProfile> = {
     groundDivisor: 2,
     hillshade: true,
     declutterMs: 60,
+    rainDrops: 900,
+    rainFps: 40,
+    clouds: 'fine',
   },
   low: {
     tier: 'low',
@@ -85,6 +96,9 @@ const PROFILES: Record<QualityTier, QualityProfile> = {
     groundDivisor: 2,
     hillshade: true,
     declutterMs: 120,
+    rainDrops: 480,
+    rainFps: 30,
+    clouds: 'plain',
   },
   floor: {
     tier: 'floor',
@@ -98,6 +112,9 @@ const PROFILES: Record<QualityTier, QualityProfile> = {
     groundDivisor: 2,
     hillshade: false,
     declutterMs: 200,
+    rainDrops: 220,
+    rainFps: 15,
+    clouds: 'none',
   },
 };
 

@@ -45,6 +45,8 @@ import {
 import type { ThreeTowerLayer } from './ThreeTowerLayer';
 import { loadBarangayOutlines } from '../data/barangayAt';
 import { attachHoldToMove, horizonRow, keepMiddleSteady } from './touchControls';
+import { skyFor, WEATHER_LOOKS } from './weather/weatherLook';
+import type { WeatherScene } from './weather/weatherScene';
 import { applyPixelRatio, applyTerrain, shrinkDemForDrawing, TERRAIN_SOURCE_ID } from './mapQuality';
 import { attachEnhancedMapControls, type CameraControlHandle } from './mapControls';
 import { MapUnavailable } from '../components/MapUnavailable';
@@ -450,6 +452,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
   const compassNeedleRef = useRef<SVGSVGElement | null>(null);
   const tiltBadgeRef = useRef<HTMLSpanElement | null>(null);
   const threeLayerRef = useRef<ThreeTowerLayer | null>(null);
+  const weatherRef = useRef<WeatherScene | null>(null);
   const towerMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
   const barangayMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
   const feedMarkersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
@@ -495,6 +498,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
   const feedNetwork = useSimStore((s) => s.feedNetwork);
   const selectedHopId = useSimStore((s) => s.selectedHopId);
   const showFeedLinks = useSimStore((s) => s.showFeedLinks);
+  const showWeather = useSimStore((s) => s.showWeather);
   const fitRequest = useSimStore((s) => s.fitRequest);
   const backhaulOpen = useSimStore((s) => s.backhaulOpen);
   const comparisonMode = useSimStore((s) => s.comparisonMode);
@@ -1389,12 +1393,15 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
       window.__captureBuriasMapPng = () =>
         new Promise<string | null>((resolve) => {
           try {
+            // Reports show the signal, so clouds stay out of the picture
+            threeLayerRef.current?.showClouds(false);
             map.once('render', () => {
               try {
                 resolve(map.getCanvas().toDataURL('image/png'));
               } catch {
                 resolve(null);
               }
+              if (!useSimStore.getState().preciseTowerId) threeLayerRef.current?.showClouds(true);
             });
             map.triggerRepaint();
           } catch {
@@ -1603,6 +1610,8 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
         // After a graphics reset MapLibre has already thrown away part of what it now tries to tidy up
         console.warn('Map clean-up was incomplete:', err);
       }
+      weatherRef.current?.destroy();
+      weatherRef.current = null;
       threeLayerRef.current?.onRemove();
       threeLayerRef.current = null;
       mapRef.current = null;
@@ -1883,27 +1892,7 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
     if (map.getLayer('rf-coverage-layer')) {
       map.setPaintProperty('rf-coverage-layer', 'raster-opacity', signalOpacity({ rfEnv, preciseTowerId }));
     }
-    // Atmospheric depth: sweeping horizon sky & mist so eye-level vistas feel grand and expansive.
     try {
-      map.setSky(
-        isLight
-          ? {
-              'sky-color': '#5c9cd1',
-              'sky-horizon-blend': 0.6,
-              'horizon-color': '#f4efe6',
-              'horizon-fog-blend': 0.78,
-              'fog-color': '#cde0ed',
-              'fog-ground-blend': 0.62,
-            }
-          : {
-              'sky-color': '#050e19',
-              'sky-horizon-blend': 0.68,
-              'horizon-color': '#385f7c',
-              'horizon-fog-blend': 0.78,
-              'fog-color': '#142c40',
-              'fog-ground-blend': 0.64,
-            }
-      );
       map.setLight({
         anchor: 'map',
         position: [1.15, 315, 28],
@@ -1924,6 +1913,46 @@ function MapCanvas({ onFailed }: { onFailed: () => void }) {
     mapTheme,
     threeVersion,
   ]);
+
+  // 4b-1. Weather: a sky that greys over, and rain, clouds and waves (downloaded once they are needed)
+  const weather = WEATHER_LOOKS[showWeather ? rfEnv.rainCondition : 'clear'];
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded) return;
+    try {
+      map.setSky(skyFor(mapTheme, weather.gloom));
+    } catch {
+      // ignore
+    }
+  }, [mapLoaded, mapTheme, weather]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || (weather === WEATHER_LOOKS.clear && !weatherRef.current)) return;
+    let cancelled = false;
+    const show = () => {
+      weatherRef.current?.set(threeLayerRef.current, {
+        look: weather,
+        profile,
+        oceanMode: basemapStyle === 'dark-topo' ? 'night' : mapTheme,
+        brightMap: mapTheme === 'light' && basemapStyle === 'relief',
+        hidden: preciseTowerId !== null,
+      });
+    };
+    if (weatherRef.current) show();
+    else {
+      import('./weather/weatherScene')
+        .then(({ WeatherScene }) => {
+          if (cancelled || mapRef.current !== map) return;
+          weatherRef.current ??= new WeatherScene(map);
+          show();
+        })
+        .catch((err) => console.warn('The weather could not be loaded:', err));
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [mapLoaded, threeVersion, weather, profile, basemapStyle, mapTheme, preciseTowerId]);
 
   // 4b-2. Contours, barangay borders and roads. MapLibre downloads and reads them on its own worker,
   // so these large files never hold up the page.

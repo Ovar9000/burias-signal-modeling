@@ -98,6 +98,10 @@ export function HelpGuide() {
               </>
             )}
           </Step>
+          <Step n={6} title="See it in bad weather">
+            Under <em>Map settings</em>, set <em>Weather</em> to Rain, Monsoon or Typhoon. The rain, clouds and waves
+            on the map are an illustration, not a forecast.
+          </Step>
         </ol>
 
         <p className="mt-4 text-[12px] text-[var(--ink-muted)]">

@@ -82,6 +82,8 @@ export function LeftPanel() {
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const showFeedLinks = useSimStore((s) => s.showFeedLinks);
   const setShowFeedLinks = useSimStore((s) => s.setShowFeedLinks);
+  const showWeather = useSimStore((s) => s.showWeather);
+  const setShowWeather = useSimStore((s) => s.setShowWeather);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const inspectorPanel = useSimStore((s) => s.inspectorPanel);
@@ -526,6 +528,12 @@ export function LeftPanel() {
               />
               <p className={hintText}>Heavy rain weakens signal a little, mostly on fast 5G.</p>
             </div>
+            <ToggleRow
+              label="Show weather on the map"
+              hint="Moving rain, clouds and waves. Turning this off does not change the signal numbers."
+              checked={showWeather}
+              onChange={setShowWeather}
+            />
 
             <div className="space-y-1.5">
               <div className={fieldLabel}>Tree cover</div>

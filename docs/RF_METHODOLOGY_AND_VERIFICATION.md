@@ -114,6 +114,8 @@ Result for the existing Poblacion sites (Weak tier, RSRP ≥ −110 dBm, after t
 
 **Dramatic relief.** The map's terrain is drawn with a low evening sun (24° above the horizon, from the north-west), with long shadows cast behind ridges. Steep slopes get a bare-rock tint, and the height exaggeration is now 2×. Together these show how rugged the island is. This changes the drawing only, not the signal model. It can be turned off under Map settings → Dramatic relief.
 
+**Weather on the map.** Rain, Monsoon and Typhoon also show as moving rain, clouds and a rougher sea (`src/map/weather/`). This is an illustration only. The wind directions are typical ones (south-west monsoon; a typhoon passing north-east of the island and turning counterclockwise), the typhoon turns far faster than a real one, and its position is fixed. The effect of rain on the signal comes from the rain rates in `src/rf/constants.ts` and does not depend on what is drawn. It can be turned off under Map settings → Show weather on the map, and it is left out of exported pictures.
+
 The map now draws signal over the sea (usable levels only; no grey "no signal" wash on water), fading out at the edge of the analysis area. The solver range was raised from 28 km to 40 km so a hard range cut-off no longer shows.
 
 ### 3.3 Model revision 2026-12-18 (c): where each tower gets its signal from

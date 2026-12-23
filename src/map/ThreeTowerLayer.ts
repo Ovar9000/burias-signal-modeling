@@ -23,6 +23,7 @@ import { transientDragState } from '../store/useSimStore';
 import type { FeedNetwork, ProposedTower, SectorAntenna } from '../types/rf';
 import { drawnMastHeightM, drawnSpireHeightM, FeedLinks, type FeedLinkOptions } from './feedLinks';
 import { OceanWaterSurface, type OceanMode } from './oceanWater';
+import type { CloudDeck, SharedNoise } from './weather/cloudDeck';
 import {
   buildExistingPhotoLatticeTower,
   buildProposedMacroTower,
@@ -72,6 +73,12 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
   private feedMastGroup = new Group();
   private feedLinks = new FeedLinks((lng, lat, altM) => this.lngLatAltToLocal(lng, lat, altM));
   private oceanWater = new OceanWaterSurface((lng, lat, altM) => this.lngLatAltToLocal(lng, lat, altM));
+  private clouds: CloudDeck | null = null;
+  private cloudsShown = true;
+  private camLocal = new Vector3(0, 0, 20_000);
+  /** How rough the sea is and should become. Its clock runs faster in a storm. */
+  private sea = { rough: 0, wanted: 0, seconds: 0 };
+  private lastTickMs = 0;
   private lastFeed: { network: FeedNetwork; opts: FeedLinkOptions } | null = null;
 
   private pulseRings: AnimatedPulseRing[] = [];
@@ -188,8 +195,36 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
+  /** Clouds come in a separate download (see weather/weatherScene.ts), so they are made by the caller. */
+  addClouds(
+    make: (toLocal: (lng: number, lat: number, altM: number) => Vector3, noise: SharedNoise) => CloudDeck
+  ): CloudDeck {
+    this.removeClouds();
+    this.clouds = make((lng, lat, altM) => this.lngLatAltToLocal(lng, lat, altM), this.oceanWater.sharedNoise());
+    this.scene.add(this.clouds.mesh);
+    return this.clouds;
+  }
+
+  showClouds(show: boolean): void {
+    this.cloudsShown = show;
+    this.map?.triggerRepaint();
+  }
+
+  private removeClouds(): void {
+    if (!this.clouds) return;
+    this.scene.remove(this.clouds.mesh);
+    this.clouds.dispose();
+    this.clouds = null;
+  }
+
+  setSeaRoughness(wanted: number): void {
+    this.sea.wanted = wanted;
+    this.map?.triggerRepaint();
+  }
+
   onRemove(): void {
     this.stopIdleAnimation();
+    this.removeClouds();
     this.oceanWater.dispose();
     this.clearGroup(this.baselineGroup);
     this.clearGroup(this.towerGroup);
@@ -506,11 +541,24 @@ export class ThreeTowerLayer implements maplibregl.CustomLayerInterface {
     const inv = this.invProj.copy(this.camera.projectionMatrix).invert().elements;
     if (Math.abs(inv[11]) > 1e-9) {
       const iw = 1 / inv[11];
-      this.oceanWater.setCameraPos(inv[8] * iw, inv[9] * iw, Math.max(25, inv[10] * iw));
+      this.camLocal.set(inv[8] * iw, inv[9] * iw, inv[10] * iw);
+      this.oceanWater.setCameraPos(this.camLocal.x, this.camLocal.y, Math.max(25, this.camLocal.z));
     }
 
     const animSec = this.reducedMotion ? 0 : performance.now() * 0.001;
-    this.oceanWater.tick(animSec);
+    const nowMs = performance.now();
+    const dt = this.reducedMotion || !this.lastTickMs ? 0 : Math.min(0.25, (nowMs - this.lastTickMs) / 1000);
+    this.lastTickMs = nowMs;
+    // Where the map only redraws when touched there are no frames to glide through, so change at once
+    const glide = this.animRafId === null ? 1 : 1 - Math.exp(-dt / 0.7);
+    this.sea.rough += (this.sea.wanted - this.sea.rough) * glide;
+    this.sea.seconds += dt * (1 + 0.9 * this.sea.rough);
+    this.oceanWater.setRoughness(this.sea.rough);
+    this.oceanWater.tick(this.sea.seconds);
+    if (this.clouds) {
+      if (this.cloudsShown) this.clouds.tick(animSec, dt, glide, this.camLocal);
+      else this.clouds.mesh.visible = false;
+    }
     this.feedLinks.tick(animSec, gl.drawingBufferWidth, gl.drawingBufferHeight);
 
     // Subtle real-time telemetry animations

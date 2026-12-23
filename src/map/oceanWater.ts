@@ -36,6 +36,7 @@ uniform sampler2D uCoastTex;  // R = smoothed land mask [0..1], G = tight shore 
 uniform vec4 uCoastRect;      // (minX, maxX, minY, maxY) in local meters
 uniform float uHasCoast;      // 1.0 once DEM mask is uploaded
 uniform sampler2D uNoiseTex;  // Repeating wave field, see buildNoiseTile
+uniform float uRough;         // 0 = calm sea, 1 = storm waves
 
 varying vec2 vLocalXY;
 
@@ -99,7 +100,7 @@ void main() {
   vec2 grad = vec2(0.0);
   float crest = 0.0;
   float waveLen = 145.0;
-  float amp = 0.14;
+  float amp = 0.14 * (1.0 + 1.2 * uRough);
   float speed = 0.26;
 
   for (int i = 0; i < OCTAVES; i++) {
@@ -186,12 +187,18 @@ void main() {
     baseAlpha = 0.07 + fresnel * 0.22 + waveFacet * 0.09;
   }
 
+  // Storm: the sea turns grey-green and the wave tops break into foam
+  deepCol = mix(deepCol, uMode == 1 ? vec3(0.23, 0.35, 0.40) : vec3(0.08, 0.14, 0.17), 0.7 * uRough);
+  skyReflCol = mix(skyReflCol, uMode == 1 ? vec3(0.62, 0.70, 0.74) : vec3(0.27, 0.36, 0.41), 0.7 * uRough);
+  baseAlpha += 0.1 * uRough;
+  float foam = uRough * smoothstep(0.1, 0.24, crest) * (1.0 - smoothstep(16.0, 70.0, mPerPx));
+
   vec3 col = mix(deepCol, skyReflCol, clamp(fresnel * 0.78 + waveFacet * 0.38, 0.0, 1.0));
   col += glintCol * (specSatin + specGlint);
-  col = mix(col, swashCol, swash * 0.62);
+  col = mix(col, swashCol, max(swash * 0.62, foam * 0.75));
 
   float alpha = clamp(
-    (baseAlpha + specSatin * 0.24 + specGlint * 0.34 + swash * 0.32) * waterMask * sheetFade,
+    (baseAlpha + specSatin * 0.24 + specGlint * 0.34 + swash * 0.32 + foam * 0.3) * waterMask * sheetFade,
     0.0,
     0.48
   );
@@ -333,6 +340,7 @@ export class OceanWaterSurface {
         uCoastRect: { value: new Vector4(-40000, 40000, -40000, 40000) },
         uHasCoast: { value: 0 },
         uNoiseTex: { value: noise },
+        uRough: { value: 0 },
       },
     });
 
@@ -453,6 +461,17 @@ export class OceanWaterSurface {
 
   setMode(mode: OceanMode): void {
     this.mat.uniforms.uMode.value = mode === 'light' ? 1 : mode === 'night' ? 2 : 0;
+  }
+
+  /** 0 = calm, 1 = storm. */
+  setRoughness(rough: number): void {
+    this.mat.uniforms.uRough.value = rough;
+  }
+
+  /** The wave field and what a shader needs to read it, for the clouds. */
+  sharedNoise(): { texture: DataTexture; defines: Record<string, string> } {
+    const { NOISE_TILE_INV, NOISE_TEXELS_PER_CELL: perCell, NOISE_RANGE: range } = this.mat.defines as Record<string, string>;
+    return { texture: this.noiseTex, defines: { NOISE_TILE_INV, NOISE_TEXELS_PER_CELL: perCell, NOISE_RANGE: range } };
   }
 
   setCameraPos(x: number, y: number, z: number): void {
