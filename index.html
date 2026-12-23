@@ -7,13 +7,15 @@
     <title>Burias signal atlas</title>
     <!-- The island in one small picture: the map shows it first and swaps in the live layers when they are ready -->
     <link rel="preload" href="/data/first-look.webp" as="fetch" type="image/webp" fetchpriority="low" crossorigin />
-    <!-- A still picture of the opening view, on screen before any script has run (scripts/build_first_look.mjs) -->
+    <!-- A still picture of the opening view, on screen before any script has run (scripts/build_first_look.mjs).
+         A tiny copy is built into this page, so something shows at once while the sharp one downloads. -->
     <style>
       html { background: #08131c; }
       #poster { position: fixed; inset: 0; z-index: 0; overflow: hidden; background: #08131c; transition: opacity 0.4s ease-out; }
       #poster.is-done { opacity: 0; }
-      #poster img { position: absolute; left: 50%; top: 50%; width: max(100vw, 1600px); height: max(100vh, 900px); transform: translate(-50%, -50%); object-fit: cover; }
-      @media (orientation: portrait) { #poster img { width: max(100vw, 430px); height: max(100vh, 932px); } }
+      #poster picture { position: absolute; left: 50%; top: 50%; width: max(100vw, 1600px); height: max(100vh, 900px); transform: translate(-50%, -50%); background: url('/src/poster/tiny-landscape.webp?inline') center / cover; }
+      #poster img { display: block; width: 100%; height: 100%; object-fit: cover; }
+      @media (orientation: portrait) { #poster picture { width: max(100vw, 430px); height: max(100vh, 932px); background-image: url('/src/poster/tiny-portrait.webp?inline'); } }
     </style>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
