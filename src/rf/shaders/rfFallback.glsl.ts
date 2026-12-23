@@ -11,6 +11,8 @@
 
 export const RF_FALLBACK_VERT_GLSL = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 const vec2 POS[4] = vec2[4](
   vec2(-1.0, -1.0),
   vec2( 1.0, -1.0),
@@ -27,14 +29,15 @@ void main() {
 
 export const RF_FALLBACK_FRAG_GLSL = `#version 300 es
 precision highp float;
+precision highp int;
+precision highp sampler2D;
 
 #define MAX_SECTORS 32
 
 in vec2 vUv;
 out vec4 fragColor;
 
-uniform sampler2D uDemTex; // R32F or normalized height texture
-uniform float uDemMaxScale; // 1.0 for R32F, or 4096.0 if RGBA8 packed fallback
+uniform sampler2D uDemTex; // Elevation in metres (R32F, or R16F where 32-bit textures cannot be smoothed)
 uniform vec4 uOutBounds;   // (minLng, maxLng, minLat, maxLat)
 uniform vec4 uDemBounds;   // (minLng, maxLng, minLat, maxLat)
 uniform int uModelId;
@@ -75,11 +78,7 @@ vec2 geoToDemUv(float lng, float lat, vec2 demSize, vec2 invDemSpan) {
 }
 
 float sampleDemUv(vec2 uv) {
-  vec4 tex = texture(uDemTex, uv);
-  if (uDemMaxScale > 1.5) {
-    return (tex.r * 255.0 * 16.0 + tex.g * 255.0 / 16.0);
-  }
-  return tex.r;
+  return textureLod(uDemTex, uv, 0.0).r;
 }
 
 float calcKnifeEdgeLoss(float v) {

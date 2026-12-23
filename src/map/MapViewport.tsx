@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -20,6 +20,7 @@ import {
   getSignalResolutionProfile,
   renderRsrpToDataUrl,
   sharedGpuSolver,
+  SolveCancelledError,
   type CoverageResult,
 } from '../rf/gpuSolver';
 import {
@@ -41,8 +42,12 @@ import {
   type TerrainField,
   type TerrainLook,
 } from './terrainVisuals';
-import { ThreeTowerLayer } from './ThreeTowerLayer';
+import type { ThreeTowerLayer } from './ThreeTowerLayer';
+import { applyPixelRatio, applyTerrain, shrinkDemForDrawing, TERRAIN_SOURCE_ID } from './mapQuality';
 import { attachEnhancedMapControls, type CameraControlHandle } from './mapControls';
+import { MapUnavailable } from '../components/MapUnavailable';
+import { FrameGovernor, pixelRatioFor } from '../perf/quality';
+import { useQualityStore } from '../perf/useQualityStore';
 import { CameraControlDock } from '../components/CameraControlDock';
 import { shortTowerName } from '../ui/feedText';
 import { colorForCoveragePct } from '../ui/signalLevels';
@@ -51,12 +56,11 @@ declare global {
   interface Window {
     __captureBuriasMapPng?: () => Promise<string | null>;
     __BURIAS_MARK__?: (name: string) => void;
+    /** Only with ?capture in the address: what scripts/build_first_look.mjs takes its pictures from */
+    __BURIAS_CAPTURE__?: { map: maplibregl.Map; ground: () => HTMLCanvasElement[] };
     __BURIAS_BOOT__?: {
       visualDem?: Promise<DemGrid | null>;
       initialRf?: Promise<DecodedInitialRfSnapshot | null>;
-      contours?: Promise<GeoJSON.FeatureCollection | null>;
-      barangays?: Promise<GeoJSON.FeatureCollection | null>;
-      roads?: Promise<GeoJSON.FeatureCollection | null>;
       decodeBdem?: (url: string) => Promise<DemGrid | null>;
     };
   }
@@ -169,6 +173,29 @@ function ensureTerrariumProtocol(): void {
   });
 }
 
+/** The newest picture asked for on each map layer. */
+const latestPicture = new Map<string, unknown>();
+
+/**
+ * Same as upsertCanvasLayer, for a picture that still has to be unpacked. MapLibre can do that too, but
+ * on a slow device its unpacking may finish after a newer picture was put up, and then replace it.
+ */
+async function upsertUrlLayer(
+  map: maplibregl.Map,
+  srcId: string,
+  layerId: string,
+  url: string,
+  beforeId: () => string | undefined,
+  opacity = 1
+): Promise<void> {
+  const image = new Image();
+  latestPicture.set(srcId, image);
+  image.src = url;
+  await image.decode();
+  if (latestPicture.get(srcId) !== image || !map.style) return;
+  upsertCanvasLayer(map, srcId, layerId, image, beforeId(), opacity);
+}
+
 /**
  * Push an updated HTMLCanvasElement into a MapLibre ImageSource using v6's native
  * `updateImage({ image })` fast path: zero PNG encode/decode AND fires MapSourceDataEvent
@@ -178,10 +205,11 @@ function upsertCanvasLayer(
   map: maplibregl.Map,
   srcId: string,
   layerId: string,
-  canvas: HTMLCanvasElement,
+  canvas: HTMLCanvasElement | HTMLImageElement,
   beforeId: string | undefined,
   opacity = 1
 ): void {
+  latestPicture.set(srcId, canvas);
   let src = map.getSource(srcId) as maplibregl.ImageSource | undefined;
   if (!src) {
     map.addSource(srcId, {
@@ -301,7 +329,100 @@ const RF_IMAGE_COORDS: [[number, number], [number, number], [number, number], [n
   [RF_COVERAGE_BOUNDS.minLng, RF_COVERAGE_BOUNDS.minLat],
 ];
 
+/** The island as it looks at first: ground, signal colours and shading painted into one small picture. */
+const FIRST_LOOK_URL = '/data/first-look.webp';
+
+const OVERLAY_URLS = {
+  'burias-contours': '/data/burias-contours.json',
+  'burias-barangays': '/data/burias-barangays.geojson',
+  'burias-roads': '/data/burias-roads.geojson',
+} as const;
+
+/** What has to outlive the map itself when it is rebuilt after a graphics reset. */
+const keepAcrossRebuild: {
+  camera: { center: [number, number]; zoom: number; pitch: number; bearing: number } | null;
+  /** Inputs behind the coverage now in the store, so an unchanged map is not worked out twice. */
+  coverageSignature: string | null;
+} = { camera: null, coverageSignature: null };
+
+/** The picture is only true for the view people start with. */
+function isStartingLook(): boolean {
+  const st = useSimStore.getState();
+  const start = useSimStore.getInitialState();
+  return (
+    st.basemapStyle === start.basemapStyle &&
+    st.uiTheme === start.uiTheme &&
+    st.comparisonMode === start.comparisonMode &&
+    st.rfEnv.dramaticRelief === start.rfEnv.dramaticRelief &&
+    st.rfEnv.heatmapOpacity === start.rfEnv.heatmapOpacity &&
+    // Not the towers themselves: loading the elevation data corrects their ground height a little
+    buildRfSolveSignature(st.proposedTowers, st.rfEnv) === buildRfSolveSignature(start.proposedTowers, start.rfEnv)
+  );
+}
+
+/** Take away the still picture index.html shows while the map loads. */
+function dismissPoster(): void {
+  document.getElementById('poster')?.classList.add('is-done');
+}
+
+/** Keeps a map error from blanking the whole page: the map is rebuilt and everything else stays up. */
+class MapErrorBoundary extends Component<{ onError: () => void; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.warn('The map stopped:', error);
+    this.props.onError();
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+/**
+ * The map, rebuilt from scratch when the graphics chip resets. That happens on older laptops when a
+ * driver runs out of memory or time, and MapLibre cannot bring back our own layers by itself.
+ */
 export function MapViewport() {
+  const supported = useQualityStore((s) => s.supported);
+  const [build, setBuild] = useState(0);
+  const [restarting, setRestarting] = useState(false);
+  const [gaveUp, setGaveUp] = useState(false);
+  const failuresRef = useRef<number[]>([]);
+  const restartTimerRef = useRef<number | null>(null);
+
+  const onMapFailed = useCallback(() => {
+    if (restartTimerRef.current !== null) return;
+    const now = Date.now();
+    failuresRef.current = [...failuresRef.current.filter((t) => now - t < 90_000), now];
+    if (failuresRef.current.length > 3) {
+      setGaveUp(true);
+      return;
+    }
+    setRestarting(true);
+    // The browser needs a moment before it hands out a working surface again
+    restartTimerRef.current = window.setTimeout(() => {
+      restartTimerRef.current = null;
+      useQualityStore.getState().stepDown();
+      setBuild((n) => n + 1);
+      setRestarting(false);
+    }, 350);
+  }, []);
+
+  if (!supported || gaveUp) return <MapUnavailable stopped={supported} />;
+  if (restarting) return null;
+  return (
+    <MapErrorBoundary key={build} onError={onMapFailed}>
+      <MapCanvas onFailed={onMapFailed} />
+    </MapErrorBoundary>
+  );
+}
+
+function MapCanvas({ onFailed }: { onFailed: () => void }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const controlsRef = useRef<CameraControlHandle | null>(null);
@@ -321,18 +442,23 @@ export function MapViewport() {
   const terrainFieldRef = useRef<TerrainField | null>(null);
   const visualDemRef = useRef<DemGrid | null>(null);
   const [visualDemVersion, setVisualDemVersion] = useState(0);
-  const contoursDataRef = useRef<GeoJSON.FeatureCollection | null>(null);
-  const [contoursVersion, setContoursVersion] = useState(0);
-  const barangaysDataRef = useRef<GeoJSON.FeatureCollection | null>(null);
-  const [barangaysVersion, setBarangaysVersion] = useState(0);
-  const roadsDataRef = useRef<GeoJSON.FeatureCollection | null>(null);
-  const [roadsVersion, setRoadsVersion] = useState(0);
+  const [contoursMissing, setContoursMissing] = useState(false);
   const [terrainFieldVersion, setTerrainFieldVersion] = useState(0);
-  const terrainUrlsRef = useRef<string[]>([]);
   const declutterFnRef = useRef<(() => void) | null>(null);
   const beforeCacheRef = useRef<{ layers: CoverageResult[]; result: CoverageResult } | null>(null);
   const hasSolvedOnceRef = useRef(false);
   const initialRfSigRef = useRef<string | null>(null);
+  const startSecondaryLoadsRef = useRef<(() => void) | null>(null);
+  const drawnDivisorRef = useRef<1 | 2 | null>(null);
+  /** When the frame governor may start judging speed: loading is always choppy. */
+  const settledAtRef = useRef(Infinity);
+  /** True once something real is on screen, so heavier work no longer delays it. */
+  const [firstLook, setFirstLook] = useState(false);
+  const [threeVersion, setThreeVersion] = useState(0);
+  const profile = useQualityStore((s) => s.profile);
+  // Fast devices do everything at once; the others show the first picture before the heavy work
+  const [allAtOnce] = useState(() => profile.tier === 'high');
+  const mayWork = allAtOnce || firstLook;
 
   const proposedTowers = useSimStore((s) => s.proposedTowers);
   const selectedTowerId = useSimStore((s) => s.selectedTowerId);
@@ -359,25 +485,32 @@ export function MapViewport() {
   const beforeCoverage = useSimStore((s) => s.beforeCoverage);
   const populationServed = useSimStore((s) => s.populationServed);
 
-  // 1. Sub-1s boot pipeline: hydrate pre-baked visual DEM, initial RF snapshot & overlays started in index.html
+  // 1. Load the ready-made elevation and signal data (index.html already started fetching both)
   useEffect(() => {
     let cancelled = false;
     useSimStore.getState().setDemStatus('loading');
-    const boot = window.__BURIAS_BOOT__;
     const mountRfSig = buildRfSolveSignature(
       useSimStore.getState().proposedTowers,
       useSimStore.getState().rfEnv
     );
+    // Only once: after a rebuild the store already holds the coverage, perhaps for edited towers
+    const rebuilt = useSimStore.getState().afterCoverage !== null;
+    if (rebuilt) {
+      hasSolvedOnceRef.current = true;
+      if (keepAcrossRebuild.coverageSignature === mountRfSig) initialRfSigRef.current = mountRfSig;
+    }
+    sharedGpuSolver.setGentle(!allAtOnce);
 
-    // Compile GPU terrain shaders (parallel batch-linked) while early-boot workers finish decoding
-    if (!gpuTerrainRef.current) {
-      gpuTerrainRef.current = GpuTerrainRenderer.create();
+    if (allAtOnce) {
+      // Build the painter's programs in the background while the data is still on its way
+      gpuTerrainRef.current ??= GpuTerrainRenderer.create();
+      void import('./ThreeTowerLayer');
     }
 
     // Critical path A: pre-baked 1024^2 High-Res RF snapshot + exact PopulationServed (zero cold GPU RF stalls)
     loadInitialRfSnapshot()
       .then((snap) => {
-        if (cancelled || !snap) return;
+        if (cancelled || !snap || rebuilt) return;
         const st = useSimStore.getState();
         const curSig = buildRfSolveSignature(st.proposedTowers, st.rfEnv);
         // Only apply snapshot if the user hasn't already changed towers/settings or run a live solve
@@ -410,6 +543,7 @@ export function MapViewport() {
           landMask: new Uint8Array(0),
         };
         initialRfSigRef.current = curSig;
+        keepAcrossRebuild.coverageSignature = curSig;
         hasSolvedOnceRef.current = true;
         st.setCoverageResults({ after: afterRes, before: beforeRes, served: snap.served });
         window.__BURIAS_MARK__?.('rfSolved');
@@ -428,8 +562,9 @@ export function MapViewport() {
         // Automatic fallback to live GPU solver once DEM loads
       });
 
-    // Secondary regional assets (mainland backhaul DEM + 300km MCC515 crowd dataset) start right
-    // after visual DEM finishes so they never compete with the critical first-frame assets.
+    // Secondary regional assets (mainland backhaul DEM + 300km MCC515 crowd dataset): right after the
+    // visual DEM on fast devices, elsewhere once the detailed ground is on the map, so they never
+    // compete with what people are waiting to see.
     let secondaryStarted = false;
     const startSecondaryLoads = () => {
       if (cancelled || secondaryStarted) return;
@@ -479,6 +614,8 @@ export function MapViewport() {
         .catch((err) => console.warn('Failed to load MCC 515 tower dataset:', err));
     };
 
+    startSecondaryLoadsRef.current = startSecondaryLoads;
+
     // Critical path B: 24 m visual DEM (pre-decoded in early-boot worker from <head>)
     loadDemGrid(RF_COVERAGE_BOUNDS, VISUAL_DEM_SIZE.width, VISUAL_DEM_SIZE.height, 12, {
       bounds: BURIAS_ISLAND_HIRES_BOUNDS,
@@ -506,53 +643,38 @@ export function MapViewport() {
         }
 
         setVisualDemVersion((v) => v + 1);
-        startSecondaryLoads();
+        if (allAtOnce) startSecondaryLoads();
       })
       .catch((err) => {
         console.warn('Failed to load visual DEM:', err);
         startSecondaryLoads();
       });
 
-    // Critical path C: stitched contours (already clipped to RF_COVERAGE_BOUNDS), barangay boundaries & OSM roads
-    (boot?.contours ?? fetch('/data/burias-contours.json').then((r) => (r.ok ? r.json() : null)))
-      .then((fc: GeoJSON.FeatureCollection | null) => {
-        if (cancelled || !fc) return;
-        contoursDataRef.current = fc;
-        setContoursVersion((v) => v + 1);
-      })
-      .catch(() => {
-        // Will fall back dynamically once visualDem loads
-      });
-
-    (boot?.barangays ?? fetch('/data/burias-barangays.geojson').then((r) => (r.ok ? r.json() : null)))
-      .then((fc: GeoJSON.FeatureCollection | null) => {
-        if (cancelled || !fc) return;
-        barangaysDataRef.current = fc;
-        setBarangaysVersion((v) => v + 1);
-      })
-      .catch((err) => console.warn('Failed to load barangay boundaries:', err));
-
-    (boot?.roads ?? fetch('/data/burias-roads.geojson').then((r) => (r.ok ? r.json() : null)))
-      .then((fc: GeoJSON.FeatureCollection | null) => {
-        if (cancelled || !fc) return;
-        roadsDataRef.current = fc;
-        setRoadsVersion((v) => v + 1);
-      })
-      .catch((err) => console.warn('Failed to load OSM roads:', err));
-
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [allAtOnce]);
 
   // 2. Initialize MapLibre GL JS v6 3D terrain + Three.js Custom Layer
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     ensureTerrariumProtocol();
 
-    const initCam = CAMERA_PRESETS[0];
-    const map = new maplibregl.Map({
-      container: containerRef.current,
+    const container = containerRef.current;
+    const initCam = keepAcrossRebuild.camera ?? CAMERA_PRESETS[0];
+    const { profile: startProfile } = useQualityStore.getState();
+    const lean = startProfile.tier === 'low' || startProfile.tier === 'floor';
+    const showFirstLook = useSimStore.getState().afterCoverage === null && isStartingLook();
+    const options: maplibregl.MapOptions = {
+      container,
+      pixelRatio: pixelRatioFor(
+        startProfile,
+        window.devicePixelRatio,
+        container.clientWidth,
+        container.clientHeight
+      ),
+      // Tiles that fade in keep the whole map redrawing while they do
+      fadeDuration: lean ? 0 : 300,
       center: initCam.center,
       zoom: initCam.zoom,
       pitch: initCam.pitch,
@@ -574,7 +696,7 @@ export function MapViewport() {
         customAttribution: '<a href="https://masba.tech" target="_blank" rel="noopener">Made by masba.tech</a>',
       },
       canvasContextAttributes: {
-        antialias: true,
+        antialias: startProfile.antialias,
         preserveDrawingBuffer: false,
       },
       style: {
@@ -625,6 +747,15 @@ export function MapViewport() {
             type: 'geojson',
             data: { type: 'FeatureCollection', features: [] },
           },
+          ...(showFirstLook
+            ? {
+                'first-look': {
+                  type: 'image' as const,
+                  url: FIRST_LOOK_URL,
+                  coordinates: RF_IMAGE_COORDS,
+                },
+              }
+            : {}),
           'distance-rings': {
             type: 'geojson',
             data: buildDistanceRingsGeoJson(),
@@ -649,6 +780,7 @@ export function MapViewport() {
             source: 'carto-dark',
             layout: { visibility: 'none' },
             paint: {
+              'raster-fade-duration': lean ? 0 : 300,
               'raster-brightness-max': 0.78,
               'raster-contrast': 0.22,
               'raster-saturation': -0.2,
@@ -660,6 +792,7 @@ export function MapViewport() {
             source: 'esri-satellite',
             layout: { visibility: 'visible' },
             paint: {
+              'raster-fade-duration': lean ? 0 : 300,
               'raster-brightness-max': 0.5,
               'raster-saturation': -0.35,
               'raster-contrast': 0,
@@ -676,6 +809,16 @@ export function MapViewport() {
               'hillshade-accent-color': '#132636',
             },
           },
+          ...(showFirstLook
+            ? [
+                {
+                  id: 'first-look-layer',
+                  type: 'raster' as const,
+                  source: 'first-look',
+                  paint: { 'raster-fade-duration': 0 },
+                },
+              ]
+            : []),
           {
             id: 'distance-rings-line',
             type: 'line',
@@ -685,23 +828,6 @@ export function MapViewport() {
               'line-color': 'rgba(130, 195, 224, 0.18)',
               'line-width': 1,
               'line-dasharray': [4, 6],
-            },
-          },
-          {
-            id: 'distance-rings-label',
-            type: 'symbol',
-            source: 'distance-rings',
-            filter: ['==', ['get', 'isLabel'], true],
-            layout: {
-              'text-field': ['get', 'label'],
-              'text-size': 10.5,
-              'text-anchor': 'bottom',
-              'text-offset': [0, -0.4],
-            },
-            paint: {
-              'text-color': '#9bb8cc',
-              'text-halo-color': '#071018',
-              'text-halo-width': 1.5,
             },
           },
           {
@@ -968,6 +1094,25 @@ export function MapViewport() {
               'line-width': ['interpolate', ['exponential', 1.45], ['zoom'], 8.4, 1.35, 12, 2.7, 15, 4.8],
             },
           },
+          // Labels come after every ground layer: one in between makes MapLibre paint the ground in two
+          // separate passes, which doubles the work and the memory of the 3D terrain
+          {
+            id: 'distance-rings-label',
+            type: 'symbol',
+            source: 'distance-rings',
+            filter: ['==', ['get', 'isLabel'], true],
+            layout: {
+              'text-field': ['get', 'label'],
+              'text-size': 10.5,
+              'text-anchor': 'bottom',
+              'text-offset': [0, -0.4],
+            },
+            paint: {
+              'text-color': '#9bb8cc',
+              'text-halo-color': '#071018',
+              'text-halo-width': 1.5,
+            },
+          },
           {
             id: 'burias-road-labels',
             type: 'symbol',
@@ -1104,13 +1249,23 @@ export function MapViewport() {
           },
         ],
       },
-    });
+    };
+
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map(options);
+    } catch (err) {
+      console.warn('The 3D map could not start:', err);
+      onFailed();
+      return;
+    }
 
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-right');
-    // Start with the map credits folded behind their (i) button; they unfold on click. This is
-    // MapLibre's own folded state: it opens them by itself only while the class is missing.
+    // Start with the map credits folded behind their (i) button; they unfold on click. MapLibre opens
+    // them when the control is made, and on a phone they then lie across the buttons below the map.
     const credits = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
     credits?.classList.add('maplibregl-compact');
+    credits?.classList.remove('maplibregl-compact-show');
     credits?.setAttribute('open', '');
 
     // Enhanced 3D controls: horizon-safe eye-level pan, middle/right/Shift-drag orbit, WASD glide, & compass sync
@@ -1127,8 +1282,70 @@ export function MapViewport() {
     });
     controlsRef.current = camControls;
 
-    const threeLayer = new ThreeTowerLayer();
-    threeLayerRef.current = threeLayer;
+    // Swap the still picture for the live map once the map has something to show: the first look on the
+    // ground and the tiles around it, or whatever is there after a short wait, or as soon as someone
+    // starts moving it.
+    let shown = false;
+    const showMap = () => {
+      if (shown) return;
+      shown = true;
+      container.classList.add('is-shown');
+      dismissPoster();
+      window.__BURIAS_MARK__?.('mapShown');
+    };
+    let firstLookDrawn = false;
+    const firstLookDone = () => {
+      if (firstLookDrawn || mapRef.current !== map) return;
+      firstLookDrawn = true;
+      window.__BURIAS_MARK__?.('firstLook');
+      setFirstLook(true);
+      // With the live ground already up there is nothing left worth waiting for
+      if (map.getLayer('burias-relief-layer')) showMap();
+      else window.setTimeout(showMap, 600);
+    };
+    // The picture may be missing or the network slow; the real thing must not wait for it forever
+    const firstLookTimer = window.setTimeout(firstLookDone, 5000);
+    map.on('error', (e) => {
+      const { sourceId } = e as unknown as { sourceId?: string };
+      if (sourceId === 'first-look') firstLookDone();
+      if (sourceId === 'burias-contours') setContoursMissing(true);
+    });
+    map.on('movestart', showMap);
+
+    // Lower the picture quality when this device turns out to be slower than its graphics chip suggested
+    const governor = new FrameGovernor(() => useQualityStore.getState().stepDown());
+    map.on('render', () => {
+      if (!firstLookDrawn && mapLoadedRef.current) {
+        // No such layer: it was not needed, or the live ground was ready first and took its place
+        if (!map.getLayer('first-look-layer') || map.isSourceLoaded('first-look')) firstLookDone();
+      }
+      if (!shown && firstLookDrawn && map.areTilesLoaded()) showMap();
+      const now = performance.now();
+      const { choice, forced } = useQualityStore.getState();
+      const watching =
+        now > settledAtRef.current &&
+        choice !== 'sharp' &&
+        !forced &&
+        !transientDragState.isDragging &&
+        !useSimStore.getState().isSolving;
+      const moving = map.isMoving();
+      const idleMs = threeLayerRef.current?.idleFrameMs() ?? 0;
+      governor.frame(now, watching && (moving || idleMs > 0), moving ? 0 : idleMs);
+    });
+
+    map.on('webglcontextlost', () => {
+      const c = map.getCenter();
+      keepAcrossRebuild.camera = {
+        center: [c.lng, c.lat],
+        zoom: map.getZoom(),
+        pitch: map.getPitch(),
+        bearing: map.getBearing(),
+      };
+      // This map is dead: nothing may touch it any more while it waits to be replaced
+      mapRef.current = null;
+      mapLoadedRef.current = false;
+      onFailed();
+    });
 
     const initStyleOnce = () => {
       if (mapLoadedRef.current) return;
@@ -1136,10 +1353,7 @@ export function MapViewport() {
       window.__BURIAS_MARK__?.('mapStyleLoaded');
       setMapLoaded(true);
       const st = useSimStore.getState();
-      map.setTerrain({
-        source: 'terrarium-dem',
-        exaggeration: st.rfEnv.terrainExaggeration,
-      });
+      applyTerrain(map, st.rfEnv.terrainExaggeration, useQualityStore.getState().profile);
 
       // Deep maritime twilight sky dome + cohesive NW directional sun for eye-level vistas
       try {
@@ -1160,17 +1374,6 @@ export function MapViewport() {
       } catch {
         // Ignore if environment lacks sky/light shader support
       }
-
-      // Add Three.js 3D Custom Layer (animated ocean water + towers + beams) on top of terrain
-      if (visualDemRef.current) {
-        threeLayer.setOceanCoastline(visualDemRef.current);
-      }
-      const initLook = lookForBasemap(st.basemapStyle);
-      const initMapTheme = st.basemapStyle === 'dark-topo' ? 'dark' : st.uiTheme;
-      threeLayer.setOceanMode(
-        initLook === 'night' ? 'night' : initMapTheme === 'light' ? 'light' : 'dark'
-      );
-      map.addLayer(threeLayer);
 
       // On-demand PNG snapshot helper (no preserveDrawingBuffer overhead during normal rendering)
       window.__captureBuriasMapPng = () =>
@@ -1294,8 +1497,11 @@ export function MapViewport() {
     // Declutter barangay labels: hide them when zoomed out to the region, and hide any
     // label that would overlap a tower pin or a label already placed.
     let declutterQueued = false;
+    let lastDeclutterMs = 0;
     const declutterLabels = () => {
       declutterQueued = false;
+      if (mapRef.current !== map) return;
+      lastDeclutterMs = performance.now();
       const showPins = map.getZoom() >= 9.4;
       const placed: DOMRect[] = [];
       const pad = 3;
@@ -1331,7 +1537,10 @@ export function MapViewport() {
     const queueDeclutter = () => {
       if (declutterQueued) return;
       declutterQueued = true;
-      requestAnimationFrame(declutterLabels);
+      // Measuring every label is slow on weak devices, so there it happens less often while moving
+      const wait = useQualityStore.getState().profile.declutterMs - (performance.now() - lastDeclutterMs);
+      if (wait > 0) window.setTimeout(() => requestAnimationFrame(declutterLabels), wait);
+      else requestAnimationFrame(declutterLabels);
     };
     const scheduleDeclutterAfterRender = () => {
       map.once('render', queueDeclutter);
@@ -1343,9 +1552,12 @@ export function MapViewport() {
     map.on('movestart', (e) => {
       if ('originalEvent' in e && e.originalEvent) useSimStore.setState({ activeCameraPresetId: 'free' });
     });
-    map.on('resize', queueDeclutter);
+    map.on('resize', () => {
+      applyPixelRatio(map, useQualityStore.getState().profile);
+      queueDeclutter();
+    });
     map.on('sourcedata', (ev) => {
-      if (ev.sourceId === 'terrarium-dem') {
+      if (ev.sourceId === TERRAIN_SOURCE_ID) {
         map.once('render', queueDeclutter);
       }
     });
@@ -1357,8 +1569,18 @@ export function MapViewport() {
     }
 
     mapRef.current = map;
+    if (new URLSearchParams(window.location.search).has('capture')) {
+      window.__BURIAS_CAPTURE__ = {
+        map,
+        ground: () => {
+          const gpu = gpuTerrainRef.current;
+          return gpu ? [gpu.baseCanvas, gpu.tintCanvas, gpu.shadeCanvas] : [];
+        },
+      };
+    }
 
     return () => {
+      window.clearTimeout(firstLookTimer);
       window.__captureBuriasMapPng = undefined;
       declutterFnRef.current = null;
       controlsRef.current?.dispose();
@@ -1371,12 +1593,56 @@ export function MapViewport() {
       barangayMarkersRef.current.clear();
       for (const m of feedMarkersRef.current.values()) m.remove();
       feedMarkersRef.current.clear();
-      map.remove();
+      try {
+        map.remove();
+      } catch (err) {
+        // After a graphics reset MapLibre has already thrown away part of what it now tries to tidy up
+        console.warn('Map clean-up was incomplete:', err);
+      }
+      threeLayerRef.current?.onRemove();
+      threeLayerRef.current = null;
       mapRef.current = null;
       mapLoadedRef.current = false;
+      drawnDivisorRef.current = null;
       setMapLoaded(false);
+      setFirstLook(false);
     };
-  }, []);
+  }, [onFailed]);
+
+  // 2b. Towers, beams and moving sea: a separate download, fetched once the first picture is up
+  useEffect(() => {
+    if (!mapLoaded || !mayWork || threeLayerRef.current) return;
+    let cancelled = false;
+    import('./ThreeTowerLayer')
+      .then(({ ThreeTowerLayer }) => {
+        const map = mapRef.current;
+        if (cancelled || !map || threeLayerRef.current) return;
+        const layer = new ThreeTowerLayer(useQualityStore.getState().profile);
+        threeLayerRef.current = layer;
+        if (visualDemRef.current) layer.setOceanCoastline(visualDemRef.current);
+        map.addLayer(layer);
+        setThreeVersion((v) => v + 1);
+        window.__BURIAS_MARK__?.('towersReady');
+      })
+      .catch((err) => console.warn('The 3D towers could not be loaded:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, [mapLoaded, mayWork]);
+
+  // 2c. Follow the quality level: it changes when the viewer picks another or the map stutters
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded) return;
+    applyPixelRatio(map, profile);
+    applyTerrain(map, useSimStore.getState().rfEnv.terrainExaggeration, profile);
+    if (map.getLayer('terrain-hillshade')) {
+      map.setLayoutProperty('terrain-hillshade', 'visibility', profile.hillshade ? 'visible' : 'none');
+    }
+    threeLayerRef.current?.setMotion(profile);
+    sharedGpuSolver.setGentle(profile.tier !== 'high');
+    declutterFnRef.current?.();
+  }, [mapLoaded, profile]);
 
   // Update cursor style during placement mode
   useEffect(() => {
@@ -1404,10 +1670,7 @@ export function MapViewport() {
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapLoaded) return;
-    map.setTerrain({
-      source: 'terrarium-dem',
-      exaggeration: rfEnv.terrainExaggeration,
-    });
+    applyTerrain(map, rfEnv.terrainExaggeration, useQualityStore.getState().profile);
 
     const isLight = mapTheme === 'light';
     const look = lookForBasemap(basemapStyle);
@@ -1632,32 +1895,27 @@ export function MapViewport() {
     rfEnv.heatmapOpacity,
     basemapStyle,
     mapTheme,
+    threeVersion,
   ]);
 
-  // 4b-2. Attach pre-baked NAMRIA/PSA barangay boundaries & OpenStreetMap roads in staggered micro-slices
+  // 4b-2. Contours, barangay borders and roads. MapLibre downloads and reads them on its own worker,
+  // so these large files never hold up the page.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapLoaded || !barangaysDataRef.current) return;
-    const data = barangaysDataRef.current;
-    const id = window.setTimeout(() => {
-      if (!mapRef.current) return;
-      const src = mapRef.current.getSource('burias-barangays') as maplibregl.GeoJSONSource | undefined;
-      src?.setData(data);
-    }, 35);
-    return () => window.clearTimeout(id);
-  }, [mapLoaded, barangaysVersion]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapLoaded || !roadsDataRef.current) return;
-    const data = roadsDataRef.current;
-    const id = window.setTimeout(() => {
-      if (!mapRef.current) return;
-      const src = mapRef.current.getSource('burias-roads') as maplibregl.GeoJSONSource | undefined;
-      src?.setData(data);
-    }, 70);
-    return () => window.clearTimeout(id);
-  }, [mapLoaded, roadsVersion]);
+    if (!map || !mapLoaded || !mayWork) return;
+    for (const [id, url] of Object.entries(OVERLAY_URLS)) {
+      (map.getSource(id) as maplibregl.GeoJSONSource | undefined)?.setData(url);
+    }
+    const onData = (e: maplibregl.MapSourceDataEvent) => {
+      if (e.sourceId !== 'burias-contours' || !e.isSourceLoaded) return;
+      map.off('sourcedata', onData);
+      window.__BURIAS_MARK__?.('contoursReady');
+    };
+    map.on('sourcedata', onData);
+    return () => {
+      map.off('sourcedata', onData);
+    };
+  }, [mapLoaded, mayWork]);
 
   // 4b-3. Highlight focused/hovered barangay polygon outline on the 3D terrain
   useEffect(() => {
@@ -1679,49 +1937,63 @@ export function MapViewport() {
     }
   }, [mapLoaded, highlightedBarangayId]);
 
-  // 4b. Attach pre-baked stitched contours in its own staggered slice so first paint stays unblocked
+  // 4b. Draw the contours from the elevation data if their file could not be read
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapLoaded) return;
-    const id = window.setTimeout(() => {
-      const m = mapRef.current;
-      if (!m) return;
-      const contourSrc = m.getSource('burias-contours') as maplibregl.GeoJSONSource | undefined;
-      if (!contourSrc) return;
-      if (contoursDataRef.current) {
-        contourSrc.setData(contoursDataRef.current);
-        window.__BURIAS_MARK__?.('contoursReady');
-      } else if (visualDemRef.current) {
-        const contours = buildTopographicContours(visualDemRef.current, RF_COVERAGE_BOUNDS, 860, 712);
-        contoursDataRef.current = contours;
-        contourSrc.setData(contours);
-        window.__BURIAS_MARK__?.('contoursReady');
-      }
-    }, 115);
-    return () => window.clearTimeout(id);
-  }, [mapLoaded, contoursVersion, visualDemVersion]);
+    if (!map || !mapLoaded || !contoursMissing || !visualDemRef.current) return;
+    const contours = buildTopographicContours(visualDemRef.current, RF_COVERAGE_BOUNDS, 860, 712);
+    (map.getSource('burias-contours') as maplibregl.GeoJSONSource | undefined)?.setData(contours);
+    window.__BURIAS_MARK__?.('contoursReady');
+  }, [mapLoaded, contoursMissing, visualDemVersion]);
 
-  // 4c. Prepare GPU TerrainField immediately once visual DEM arrives (runs offscreen BEFORE mapStyleLoaded!)
+  // 4c. Work out slopes, shadows and sea distances for the ground picture. Fast devices start as soon as
+  // the elevation data arrives, even before the map is up; the others once the first look is showing.
   useEffect(() => {
     const visualDem = visualDemRef.current;
-    if (!visualDem) return;
+    if (!visualDem || !mayWork) return;
+    // Stepping down later keeps the finer picture: it is already painted, so it costs nothing more
+    const divisor = profile.groundDivisor;
+    if (drawnDivisorRef.current !== null && drawnDivisorRef.current <= divisor) return;
+    drawnDivisorRef.current = divisor;
 
-    if (!gpuTerrainRef.current) {
-      gpuTerrainRef.current = GpuTerrainRenderer.create();
+    gpuTerrainRef.current ??= GpuTerrainRenderer.create();
+    if (!gpuTerrainRef.current?.prepareField(shrinkDemForDrawing(visualDem, divisor))) {
+      // This graphics chip cannot do it, so the processor does, at the smaller size to stay responsive
+      gpuTerrainRef.current?.dispose();
+      gpuTerrainRef.current = null;
+      terrainFieldRef.current = buildTerrainField(shrinkDemForDrawing(visualDem, 2));
     }
-    const gpu = gpuTerrainRef.current;
-    if (gpu) {
-      gpu.prepareField(visualDem);
-      window.__BURIAS_MARK__?.('terrainFieldReady');
-      setTerrainFieldVersion((v) => v + 1);
-      return;
-    }
-
-    // CPU fallback if browser lacks WebGL2 float color buffers
-    terrainFieldRef.current = buildTerrainField(visualDem);
     window.__BURIAS_MARK__?.('terrainFieldReady');
     setTerrainFieldVersion((v) => v + 1);
-  }, [visualDemVersion]);
+  }, [visualDemVersion, mayWork, profile.groundDivisor]);
+
+  /** The live ground is up: retire the first look and let the remaining downloads begin. */
+  function onGroundDrawn(map: maplibregl.Map) {
+    removeFirstLook(map);
+    if (settledAtRef.current === Infinity) settledAtRef.current = performance.now() + 2500;
+    startSecondaryLoadsRef.current?.();
+    startSecondaryLoadsRef.current = null;
+  }
+
+  /** The first look has the signal colours painted in, so it goes only when both live layers are there. */
+  function removeFirstLook(map: maplibregl.Map) {
+    if (!map.getLayer('first-look-layer')) return;
+    if (!map.getLayer('burias-microrelief-layer') || !map.getLayer('rf-coverage-layer')) return;
+    if (!map.isSourceLoaded('burias-microrelief-src') || !map.isSourceLoaded('rf-coverage-src')) {
+      // Added a moment ago and not painted yet: taking the picture away now would leave a gap
+      map.once('render', () => removeFirstLook(map));
+      return;
+    }
+    map.removeLayer('first-look-layer');
+    map.removeSource('first-look');
+  }
+
+  // 4d-0. Another theme, map style or view was picked before the live ground was ready
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !map.getLayer('first-look-layer')) return;
+    if (!isStartingLook()) map.setLayoutProperty('first-look-layer', 'visibility', 'none');
+  }, [mapLoaded, mapTheme, basemapStyle, comparisonMode, rfEnv, proposedTowers]);
 
   // 4d. Render terrain base & shading directly into MapLibre CanvasSources (zero PNG encode!)
   useEffect(() => {
@@ -1758,6 +2030,7 @@ export function MapViewport() {
       const probe = (window as unknown as { __BURIAS_PROBE__?: { marks?: Record<string, number> } }).__BURIAS_PROBE__;
       if (probe?.marks) probe.marks.lastThemeRenderMs = dt;
       window.__BURIAS_MARK__?.('terrainVisualsReady');
+      onGroundDrawn(map);
       return;
     }
 
@@ -1766,54 +2039,35 @@ export function MapViewport() {
     if (!field) return;
     let cancelled = false;
 
-    const upsert = (srcId: string, layerId: string, url: string, beforeId: string | undefined) => {
-      const existing = map.getSource(srcId) as maplibregl.ImageSource | undefined;
-      if (!url) {
+    const upsert = async (srcId: string, layerId: string, url: string, beforeId: () => string) => {
+      if (url) await upsertUrlLayer(map, srcId, layerId, url, beforeId);
+      else {
+        latestPicture.delete(srcId);
         if (map.getLayer(layerId)) map.setLayoutProperty(layerId, 'visibility', 'none');
-        return;
       }
-      if (existing) {
-        existing.updateImage({ url, coordinates: RF_IMAGE_COORDS });
-      } else {
-        map.addSource(srcId, { type: 'image', url, coordinates: RF_IMAGE_COORDS });
-        map.addLayer(
-          {
-            id: layerId,
-            type: 'raster',
-            source: srcId,
-            paint: {
-              'raster-opacity': 1,
-              'raster-fade-duration': 0,
-              'raster-resampling': 'linear',
-            },
-          },
-          beforeId && map.getLayer(beforeId) ? beforeId : undefined
-        );
-      }
-      map.setLayoutProperty(layerId, 'visibility', 'visible');
     };
 
     Promise.all([
       renderTerrainBase(field, look, mapTheme, rfEnv.dramaticRelief),
       renderTerrainShading(field, look, mapTheme, rfEnv.dramaticRelief),
-    ]).then(([baseUrl, shadeUrl]) => {
-      if (cancelled || !mapRef.current) {
-        [baseUrl, shadeUrl].forEach((u) => u.startsWith('blob:') && URL.revokeObjectURL(u));
-        return;
-      }
-      upsert(
-        'burias-relief-src',
-        'burias-relief-layer',
-        baseUrl,
-        map.getLayer('rf-coverage-layer') ? 'rf-coverage-layer' : 'distance-rings-line'
-      );
-      upsert('burias-microrelief-src', 'burias-microrelief-layer', shadeUrl, 'burias-coastline-line');
-      window.__BURIAS_MARK__?.('terrainVisualsReady');
-
-      const old = terrainUrlsRef.current;
-      terrainUrlsRef.current = [baseUrl, shadeUrl].filter((u) => u.startsWith('blob:'));
-      window.setTimeout(() => old.forEach((u) => URL.revokeObjectURL(u)), 4000);
-    });
+    ])
+      .then(async ([baseUrl, shadeUrl]) => {
+        try {
+          if (cancelled) return;
+          await Promise.all([
+            upsert('burias-relief-src', 'burias-relief-layer', baseUrl, () =>
+              map.getLayer('rf-coverage-layer') ? 'rf-coverage-layer' : 'distance-rings-line'
+            ),
+            upsert('burias-microrelief-src', 'burias-microrelief-layer', shadeUrl, () => 'burias-coastline-line'),
+          ]);
+          if (cancelled) return;
+          window.__BURIAS_MARK__?.('terrainVisualsReady');
+          onGroundDrawn(map);
+        } finally {
+          [baseUrl, shadeUrl].forEach((u) => u.startsWith('blob:') && URL.revokeObjectURL(u));
+        }
+      })
+      .catch((err) => console.warn('The ground could not be drawn:', err));
 
     return () => {
       cancelled = true;
@@ -1897,12 +2151,15 @@ export function MapViewport() {
           beforeLayer,
           opacity
         );
+        removeFirstLook(map);
         return;
       }
     }
 
     // CPU fallback (only before GPU field is ready or on non-float-FBO devices)
     const field = terrainFieldRef.current;
+    // The first look already shows these colours, and the proper version follows with the live ground
+    if (!field && map.getLayer('first-look-layer') && isStartingLook()) return;
     const res = mode === 'before' ? before : after;
     const url = res
       ? field
@@ -1911,38 +2168,16 @@ export function MapViewport() {
       : '';
     if (!url) return;
 
-    const existing = map.getSource('rf-coverage-src') as maplibregl.ImageSource | undefined;
-    if (existing && 'updateImage' in existing) {
-      existing.updateImage({ url, coordinates: RF_IMAGE_COORDS });
-    } else {
-      if (existing) {
-        if (map.getLayer('rf-coverage-layer')) map.removeLayer('rf-coverage-layer');
-        map.removeSource('rf-coverage-src');
-      }
-      map.addSource('rf-coverage-src', {
-        type: 'image',
-        url,
-        coordinates: RF_IMAGE_COORDS,
-      });
-      const beforeLayer = map.getLayer('burias-microrelief-layer')
-        ? 'burias-microrelief-layer'
-        : map.getLayer('distance-rings-line')
-        ? 'distance-rings-line'
-        : undefined;
-      map.addLayer(
-        {
-          id: 'rf-coverage-layer',
-          type: 'raster',
-          source: 'rf-coverage-src',
-          paint: {
-            'raster-opacity': opacity,
-            'raster-fade-duration': 0,
-            'raster-resampling': 'linear',
-          },
-        },
-        beforeLayer
-      );
-    }
+    void upsertUrlLayer(
+      map,
+      'rf-coverage-src',
+      'rf-coverage-layer',
+      url,
+      () => (map.getLayer('burias-microrelief-layer') ? 'burias-microrelief-layer' : 'distance-rings-line'),
+      opacity
+    )
+      .then(() => removeFirstLook(map))
+      .catch((err) => console.warn('The signal colours could not be drawn:', err));
   }
 
   // 7. Run GPU RF Propagation Solver (incremental + progressive high-res refinement using 24 m visual DEM)
@@ -1993,6 +2228,7 @@ export function MapViewport() {
         resolution,
         diffStepM: opts?.diffStepM,
         diffMaxSteps: opts?.diffMaxSteps,
+        isCancelled: () => seq !== solveSeqRef.current,
       })
       .then((solved) => {
         if (seq !== solveSeqRef.current) return;
@@ -2029,6 +2265,9 @@ export function MapViewport() {
           before: !hitBefore || !st.beforeCoverage ? beforeRes : undefined,
           served,
         });
+        keepAcrossRebuild.coverageSignature = transientDragState.isDragging
+          ? null
+          : buildRfSolveSignature(st.proposedTowers, st.rfEnv);
         window.__BURIAS_MARK__?.('rfSolved');
 
         const cur = useSimStore.getState();
@@ -2043,7 +2282,7 @@ export function MapViewport() {
         }
       })
       .catch((err) => {
-        console.warn('RF GPU solve error:', err);
+        if (!(err instanceof SolveCancelledError)) console.warn('RF GPU solve error:', err);
       })
       .finally(() => {
         if (seq === solveSeqRef.current) {
@@ -2182,6 +2421,7 @@ export function MapViewport() {
     selectedTowerId,
     comparisonMode,
     rfEnv.terrainExaggeration,
+    threeVersion,
   ]);
 
   // 8c. Name the mainland hills and relays in use, and mark any hill that blocks a beam
@@ -2283,6 +2523,7 @@ export function MapViewport() {
     rfEnv.terrainExaggeration,
     comparisonMode,
     uiTheme,
+    threeVersion,
   ]);
 
   // 10. Interactive Draggable Handles for Proposed Towers (transient 60 fps dragging!)
@@ -2487,7 +2728,7 @@ export function MapViewport() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden">
-      <div ref={containerRef} className="h-full w-full" aria-label="Burias Island 3D RF Simulation Map" />
+      <div ref={containerRef} className="map-stage h-full w-full" aria-label="Burias Island 3D RF Simulation Map" />
       <CameraControlDock
         mapRef={mapRef}
         controlsRef={controlsRef}

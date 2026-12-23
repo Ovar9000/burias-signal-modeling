@@ -107,6 +107,29 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* Lies over the still opening picture in index.html, which shows until the live map fades in */
+#root {
+  position: relative;
+  z-index: 1;
+  background-color: transparent;
+}
+
+.map-stage {
+  opacity: 0;
+  transition: opacity 0.35s ease-out;
+}
+
+.map-stage.is-shown {
+  opacity: 1;
+}
+
+/* Blurring what lies behind the panels is redone on every map frame: only fast devices can spare it.
+   The panels are nearly solid, so little is lost. */
+html[data-quality]:not([data-quality="high"]) * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* Names and headline figures are set wide, like lettering on a nautical chart */
 .chart-title {
   font-stretch: 114%;
@@ -521,6 +544,9 @@ dialog.rf-modal::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .map-stage {
+    transition: none;
+  }
   .panel-enter {
     translate: none;
   }

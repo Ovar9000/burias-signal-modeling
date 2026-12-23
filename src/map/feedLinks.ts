@@ -81,7 +81,9 @@ uniform float uStopAt;
 varying float vSide;
 varying float vDist;
 void main() {
-  float x = abs(vSide);
+  // Edge smoothing can sample just outside the ribbon, where 1.0 - x would go negative and pow() of a
+  // negative number is not a number: some graphics chips draw that as black or flashing dots.
+  float x = min(abs(vSide), 1.0);
   float core = 1.0 - smoothstep(0.10, 0.24, x);
   float halo = pow(1.0 - x, 2.6) * 0.34;
 

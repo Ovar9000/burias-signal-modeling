@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import zlib from 'node:zlib';
 
 const CHROME_CANDIDATES = [
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -17,6 +18,8 @@ export function findBrowserPath() {
   }
   throw new Error('No Chromium/Edge browser found.');
 }
+
+const brotliCache = new Map();
 
 /** Minimal static file server for dist/ (fast, zero external overhead, supports HTTP/1.1 keep-alive) */
 export function startStaticServer(rootDir, port = 0) {
@@ -54,10 +57,22 @@ export function startStaticServer(rootDir, port = 0) {
           return;
         }
         const ext = path.extname(filePath).toLowerCase();
+        const type = mimeTypes[ext] || 'application/octet-stream';
+        // Send text the way the real host does, so transfer sizes and times mean something
+        const packs = /^(text|application\/(javascript|json|geo\+json))/.test(type);
+        if (packs && /\bbr\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
+          let packed = brotliCache.get(filePath);
+          if (!packed) {
+            packed = zlib.brotliCompressSync(data, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } });
+            brotliCache.set(filePath, packed);
+          }
+          data = packed;
+        }
         const headers = {
-          'Content-Type': mimeTypes[ext] || 'application/octet-stream',
+          'Content-Type': type,
           'Content-Length': data.length,
           'Access-Control-Allow-Origin': '*',
+          ...(brotliCache.get(filePath) === data ? { 'Content-Encoding': 'br' } : {}),
         };
         if (relPath.startsWith('/data/dem-pack/') || relPath.startsWith('/assets/')) {
           headers['Cache-Control'] = 'public, max-age=3600';
@@ -137,7 +152,16 @@ export class CdpClient {
   }
 }
 
-export async function launchChrome({ port = 9231, width = 1280, height = 800, gpu = true } = {}) {
+export async function launchChrome({
+  port = 9231,
+  width = 1280,
+  height = 800,
+  gpu = true,
+  angle = 'd3d11',
+  webgpu = true,
+  dpr = 1,
+  mobile = false,
+} = {}) {
   const chromePath = findBrowserPath();
   const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'burias-bench-'));
   const args = [
@@ -153,10 +177,11 @@ export async function launchChrome({ port = 9231, width = 1280, height = 800, gp
     '--force-device-scale-factor=1',
   ];
   if (gpu) {
+    if (webgpu) args.push('--enable-unsafe-webgpu');
+    else args.push('--disable-features=WebGPU');
     args.push(
-      '--enable-unsafe-webgpu',
       '--use-gl=angle',
-      '--use-angle=d3d11',
+      `--use-angle=${angle}`,
       '--ignore-gpu-blocklist',
       '--enable-gpu-rasterization'
     );
@@ -196,12 +221,14 @@ export async function launchChrome({ port = 9231, width = 1280, height = 800, gp
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width,
     height,
-    deviceScaleFactor: 1,
-    mobile: false,
+    deviceScaleFactor: dpr,
+    mobile,
   });
+  if (mobile) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 
   return {
     cdp,
+    port,
     async close() {
       cdp.close();
       try { proc.kill(); } catch {}

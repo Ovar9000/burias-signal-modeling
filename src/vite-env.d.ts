@@ -53,6 +53,10 @@ interface GPUDevice {
     layout: 'auto';
     compute: { module: unknown; entryPoint: string };
   }): GPUComputePipeline;
+  createComputePipelineAsync(desc: {
+    layout: 'auto';
+    compute: { module: unknown; entryPoint: string };
+  }): Promise<GPUComputePipeline>;
   createBuffer(desc: { size: number; usage: number }): GPUBuffer;
   createBindGroup(desc: {
     layout: unknown;
