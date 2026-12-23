@@ -112,6 +112,8 @@ export interface SimState {
   /** Beam whose ground profile is open, by hop id */
   selectedHopId: string | null;
   showFeedLinks: boolean;
+  /** Rain, clouds and rough sea on the map when the weather is bad */
+  showWeather: boolean;
   /** Ask the map to frame these points */
   fitRequest: { points: [number, number][]; nonce: number } | null;
 
@@ -182,6 +184,7 @@ export interface SimState {
   setFeedNetwork: (network: FeedNetwork) => void;
   setSelectedHop: (hopId: string | null) => void;
   setShowFeedLinks: (show: boolean) => void;
+  setShowWeather: (show: boolean) => void;
   /** Select a tower without opening its settings */
   focusTower: (id: string) => void;
   /** Frame the whole path that feeds a tower */
@@ -326,6 +329,7 @@ export const useSimStore = create<SimState>((set, get) => ({
   feedNetwork: null,
   selectedHopId: null,
   showFeedLinks: true,
+  showWeather: true,
   fitRequest: null,
 
   setUiTheme: (theme) => set({ uiTheme: theme }),
@@ -700,6 +704,7 @@ export const useSimStore = create<SimState>((set, get) => ({
   setFeedNetwork: (network) => set({ feedNetwork: network }),
   setSelectedHop: (hopId) => set({ selectedHopId: hopId }),
   setShowFeedLinks: (show) => set({ showFeedLinks: show }),
+  setShowWeather: (show) => set({ showWeather: show }),
   focusTower: (id) => set({ selectedTowerId: id, selectedHopId: null }),
 
   showFeedPath: (towerId) => {

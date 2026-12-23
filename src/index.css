@@ -523,6 +523,15 @@ dialog.rf-modal::backdrop {
   font-family: inherit !important;
 }
 
+/* Rain sits above the map picture and below the labels, and never catches a touch */
+.weather-rain {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: none;
+  pointer-events: none;
+}
+
 .spatial-pin-tower {
   display: flex;
   flex-direction: column;
