@@ -299,23 +299,43 @@ export const FEED_SOURCE_PRESETS: FeedSitePreset[] = [
   },
 ];
 
+/**
+ * Where the existing towers stand. The three in San Pascual were found on 2026-12-23 by matching a resident's
+ * two satellite photos with Esri World Imagery (landmarks agree within 2 m): two tall lattice towers 23 m apart
+ * above the town, and a slim mast by the road junction, all in Barangay Bolod. Claveria's is assumed.
+ */
+export const EXISTING_SPOTS = {
+  globe: { lng: 122.97875, lat: 13.12837 },
+  smart: { lng: 122.97897, lat: 13.1284 },
+  mast: { lng: 122.98695, lat: 13.12582 },
+  claveria: { lng: 123.2457, lat: 12.9029 },
+} as const;
+
 /** Towers already on air, so already connected somehow. A new tower can share their connection. */
 export const EXISTING_FEED_SITES: (FeedSitePreset & { heightAglM: number })[] = [
   {
     id: 'existing-poblacion',
-    name: 'Poblacion town tower',
-    shortName: 'Poblacion',
-    lng: 122.98409,
-    lat: 13.12852,
+    name: 'San Pascual town tower',
+    shortName: 'Town tower',
+    ...EXISTING_SPOTS.smart,
     heightAglM: 30,
+    notes: 'Already on air',
+  },
+  {
+    // Carries dishes, and sees the mainland hills and most of the island from its hilltop.
+    // Its height is not known: links from here to both starter sites stay clear anywhere from 15 to 30 m.
+    id: 'existing-bolod-mast',
+    name: 'Bolod mast',
+    shortName: 'Bolod mast',
+    ...EXISTING_SPOTS.mast,
+    heightAglM: 25,
     notes: 'Already on air',
   },
   {
     id: 'existing-claveria',
     name: 'Claveria town tower',
     shortName: 'Claveria',
-    lng: 123.2457,
-    lat: 12.9029,
+    ...EXISTING_SPOTS.claveria,
     heightAglM: 32,
     notes: 'Already on air',
   },

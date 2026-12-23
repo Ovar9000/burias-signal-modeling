@@ -11,13 +11,13 @@ function normalizeCarrier(raw: string | undefined): CarrierName {
   return 'Custom';
 }
 
-function normalizeRadio(raw: string | undefined): RadioTech {
+function normalizeRadio(raw: string | undefined): RadioTech | undefined {
   const s = (raw ?? '').toUpperCase();
   if (s.includes('5G') || s.includes('NR')) return '5G NR';
   if (s.includes('4G') || s.includes('LTE')) return '4G LTE';
   if (s.includes('3G') || s.includes('UMTS')) return '3G';
   if (s.includes('2G') || s.includes('GSM')) return '2G';
-  return '4G LTE';
+  return undefined;
 }
 
 function makeFeature(
@@ -30,7 +30,6 @@ function makeFeature(
   fileName: string
 ): ExistingTowerFeature {
   const carrier = normalizeCarrier(carrierRaw);
-  const mnc = carrier === 'Globe' ? 2 : carrier === 'Smart' ? 3 : carrier === 'DITO' ? 66 : 99;
   const distanceKm =
     Math.round(
       (haversineDistanceM(BURIAS_CENTER.lng, BURIAS_CENTER.lat, lng, lat) / 1000) * 100
@@ -40,16 +39,12 @@ function makeFeature(
     id: `verified-${Date.now().toString(36)}-${idx}`,
     lng,
     lat,
-    mcc: 515,
-    mnc,
     carrier,
     radio: normalizeRadio(radioRaw),
-    rangeM: 4000,
-    samples: 1,
     distanceKm,
-    locality: locality || 'Verified NTC / Telco Import',
+    locality,
     verification: 'verified',
-    source: `Imported (${fileName})`,
+    source: `From your list (${fileName})`,
   };
 }
 
@@ -78,8 +73,8 @@ export function parseTowerImportFile(
               lng,
               lat,
               String(p.carrier ?? p.operator ?? p.mnc ?? ''),
-              String(p.radio ?? p.tech ?? '4G LTE'),
-              String(p.name ?? p.site ?? p.locality ?? 'Verified Site'),
+              String(p.radio ?? p.tech ?? ''),
+              String(p.name ?? p.site ?? p.locality ?? ''),
               fileName
             )
           );

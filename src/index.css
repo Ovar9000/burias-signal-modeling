@@ -743,6 +743,28 @@ dialog.rf-modal::backdrop {
   }
 }
 
+/* While a tower is set down under the cross (src/components/PrecisePlacement.tsx) */
+.precise-top {
+  top: max(14px, env(safe-area-inset-top, 0px));
+}
+.precise-bottom {
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+}
+html[data-placing] :is(.spatial-pin-tower, .spatial-pin-brgy, .feed-pin) {
+  pointer-events: none;
+}
+.spatial-pin-tower[data-placing] {
+  visibility: hidden;
+}
+html[data-placing] .camera-dock {
+  top: 50%;
+  bottom: auto;
+  translate: 0 -50%;
+}
+html[data-placing] .maplibregl-ctrl-bottom-right {
+  bottom: 176px !important;
+}
+
 @media (pointer: coarse) {
   .maplibregl-ctrl-attrib-button::before {
     content: "";

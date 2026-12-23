@@ -30,6 +30,9 @@ export function CameraControlDock({
   // On a phone the open sheet leaves no room for these; two fingers do the same
   const sheetOpen = useSimStore((s) => s.inspectorPanel !== 'none' || s.backhaulOpen);
 
+  // Turning and tilting would move the ground under the cross
+  const placing = useSimStore((s) => s.preciseTowerId !== null);
+
   // Interactive drag-to-orbit directly on the Compass rose
   const onCompassPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
@@ -162,7 +165,7 @@ export function CameraControlDock({
   return (
     <div
       aria-label="3D map camera controls"
-      className={`camera-dock no-print fixed right-4 bottom-[54px] z-25 instrument-surface ${sheetOpen ? 'phone:hidden ' : ''}flex flex-col overflow-hidden divide-y divide-[var(--glass-border)]`}
+      className={`camera-dock no-print fixed right-4 bottom-[54px] z-25 instrument-surface ${sheetOpen ? 'phone:hidden ' : ''}${placing ? 'short:hidden ' : ''}flex flex-col overflow-hidden divide-y divide-[var(--glass-border)]`}
     >
       {/* Interactive Compass: click to align North (keeps 3D tilt), drag to orbit & tilt */}
       <button
@@ -176,7 +179,7 @@ export function CameraControlDock({
             controlsRef.current?.resetNorth();
           }
         }}
-        className={`${btnBase} h-9 cursor-grab active:cursor-grabbing`}
+        className={`${btnBase} h-9 cursor-grab active:cursor-grabbing ${placing ? 'hidden' : ''}`}
       >
         <svg
           ref={compassNeedleRef}
@@ -214,7 +217,7 @@ export function CameraControlDock({
             controlsRef.current?.toggle2d3d();
           }
         }}
-        className={`${btnBase} cursor-ns-resize`}
+        className={`${btnBase} cursor-ns-resize ${placing ? 'hidden' : ''}`}
       >
         <span
           ref={tiltBadgeRef}

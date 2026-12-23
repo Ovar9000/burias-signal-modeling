@@ -37,6 +37,14 @@ export const transientDragState = {
   groundElevationM: 0,
 };
 
+export interface TowerSpot {
+  lng: number;
+  lat: number;
+  groundElevationM: number;
+}
+
+const spotOf = ({ lng, lat, groundElevationM }: TowerSpot): TowerSpot => ({ lng, lat, groundElevationM });
+
 export type ComparisonMode = 'after' | 'before';
 export type BasemapStyle = 'dark-topo' | 'relief' | 'satellite';
 export type UiTheme = 'dark' | 'light';
@@ -82,16 +90,18 @@ export interface SimState {
   proposedTowers: ProposedTower[];
   selectedTowerId: string | null;
   highlightedBarangayId: string | null;
+  /** The tower being set down exactly, under a cross in the middle of the screen */
+  preciseTowerId: string | null;
+  /** Where the cross is now */
+  preciseSpot: TowerSpot | null;
+  /** The last move made with a finger, for the notice that offers to undo it */
+  lastMove: { towerId: string; from: TowerSpot; precise: boolean } | null;
 
-  // Existing 300 km MCC 515 towers + imported verified sites
+  // Existing towers within 300 km (only for looking at) + the viewer's own list
   existingTowers: ExistingTowerFeature[];
   importedTowers: ExistingTowerFeature[];
   existingFilters: ExistingTowerFilters;
-  towerDatasetMeta: {
-    snapshotDate: string;
-    datasetMode: string;
-    towerCount: number;
-  } | null;
+  towerDatasetMeta: { snapshotDate: string } | null;
 
   // RF environment settings
   rfEnv: RFEnvironmentConfig;
@@ -137,6 +147,13 @@ export interface SimState {
   addTower: (lng: number, lat: number, groundElevationM: number) => void;
   updateTower: (id: string, patch: Partial<ProposedTower>) => void;
   moveTower: (id: string, lng: number, lat: number, groundElevationM: number) => void;
+  startPreciseMove: (id: string) => void;
+  setPreciseSpot: (spot: TowerSpot) => void;
+  /** Put the tower under the cross, or leave it where it was */
+  finishPreciseMove: (place: boolean) => void;
+  noteMove: (towerId: string, from: TowerSpot) => void;
+  undoLastMove: () => void;
+  dismissLastMove: () => void;
   duplicateTower: (id: string) => void;
   deleteTower: (id: string) => void;
   selectTower: (id: string | null) => void;
@@ -150,7 +167,7 @@ export interface SimState {
 
   setExistingTowers: (
     towers: ExistingTowerFeature[],
-    meta: { snapshotDate: string; datasetMode: string; towerCount: number }
+    meta: { snapshotDate: string }
   ) => void;
   addImportedTowers: (towers: ExistingTowerFeature[]) => void;
   clearImportedTowers: () => void;
@@ -263,6 +280,9 @@ export const useSimStore = create<SimState>((set, get) => ({
   proposedTowers: INITIAL_TOWERS,
   selectedTowerId: INITIAL_TOWERS[0].id,
   highlightedBarangayId: null,
+  preciseTowerId: null,
+  preciseSpot: null,
+  lastMove: null,
 
   existingTowers: [],
   importedTowers: [],
@@ -461,6 +481,47 @@ export const useSimStore = create<SimState>((set, get) => ({
       groundElevationM: Math.round(groundElevationM),
     });
   },
+
+  startPreciseMove: (id) =>
+    set({
+      preciseTowerId: id,
+      preciseSpot: null,
+      lastMove: null,
+      selectedTowerId: id,
+      inspectorPanel: 'none',
+      leftPanelOpen: false,
+      backhaulOpen: false,
+      placementMode: false,
+    }),
+
+  // A copy: the map keeps changing the one it hands over
+  setPreciseSpot: (spot) => set({ preciseSpot: spotOf(spot) }),
+
+  finishPreciseMove: (place) =>
+    set((s) => {
+      const tower = s.proposedTowers.find((t) => t.id === s.preciseTowerId);
+      const spot = s.preciseSpot;
+      const done = { preciseTowerId: null, preciseSpot: null };
+      // A new list either way: the signal shown was worked out for the place under the cross
+      if (!tower || !spot || !place) return { ...done, proposedTowers: [...s.proposedTowers] };
+      return {
+        ...done,
+        lastMove: { towerId: tower.id, from: spotOf(tower), precise: true },
+        proposedTowers: s.proposedTowers.map((t) =>
+          t.id === tower.id ? { ...t, ...spot, groundElevationM: Math.round(spot.groundElevationM) } : t
+        ),
+      };
+    }),
+
+  noteMove: (towerId, from) => set({ lastMove: { towerId, from: spotOf(from), precise: false } }),
+
+  undoLastMove: () => {
+    const move = get().lastMove;
+    if (move) get().updateTower(move.towerId, move.from);
+    set({ lastMove: null });
+  },
+
+  dismissLastMove: () => set({ lastMove: null }),
 
   duplicateTower: (id) =>
     set((s) => {

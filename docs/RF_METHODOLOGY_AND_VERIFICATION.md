@@ -16,11 +16,13 @@ This document serves as both an **engineering audit** to detect silent shader/ma
 - **Solver Grid:** The coverage solver resamples the `z = 12` tiles (~38 m source pixels) into a `1536 × 1536` grid over the regional bounds, roughly 50 m per cell. (Earlier builds used `z = 11` at `512 × 512`, about 150 m per cell, which smoothed away many of the ridges between Poblacion and the interior barangays.)
 - **Vertical Accuracy Caveat:** Bare-earth DEM elevations exclude coconut tree canopies (typically 10–22 m across interior Burias barangays like San Pedro, Mapanique, and Malaking Ilog) and concrete structures. Vegetation attenuation is therefore modeled explicitly via the **Coconut Canopy / Coastal Foliage Clutter** control.
 
-### 1.2 Existing Cell Tower Dataset (300 km Macro Radius, MCC `515`)
-- **Target Scope:** Philippine Mobile Country Code `515` within a **300 km geodesic radius** of San Pascual (`13.1267° N, 122.9821° E`), reaching Metro Manila (~270 km NW), Mindoro, Panay, Samar, and all of Bicol/Quezon/Masbate.
-- **Carrier MNC Mapping:** Globe (`02`, legacy `01`), Smart (`03`, legacy Sun `05`), and DITO (`66`).
-- **Reproducible Preprocessing Script:** `scripts/build_mcc515_towers.py` filters a raw OpenCelliD MCC `515` CSV/CSV.GZ dump (`--input path/to/515.csv.gz`) via Haversine distance $\le 300\text{ km}$ into `public/data/mcc515_300km.geojson`. When run without an OpenCelliD CSV, it exports **1,029** deterministic municipal-anchored baseline sites (`Globe: 451`, `Smart: 421`, `DITO: 157`, snapshot `2026-12-17`).
-- **Estimated vs. Verified Distinction:** Every crowdsourced/baseline record is explicitly badged **`Estimated`** in popups and filters. Users can drag-and-drop official NTC or telco **CSV, KML, or GeoJSON** files directly into the app (`src/map/towerImporter.ts`), which are highlighted in gold and badged **`Verified`**.
+### 1.2 Existing Towers Shown on the Map (300 km around San Pascual)
+- **Source:** Communication towers that volunteers have mapped in **OpenStreetMap** (ODbL) within **300 km** of San Pascual (`13.1267° N, 122.9821° E`), reaching Metro Manila (~270 km NW), Mindoro, Panay, Samar, and all of Bicol/Quezon/Masbate. Masts tagged or named as radio, TV, cable or weather masts, and disused ones, are left out.
+- **What the number means:** `public/data/regional-towers.geojson` holds **1,384** towers (data of 2026-12-22): 1,380 mapped ones and the 4 on Burias that the prediction uses. The operator is known for 235 of them. It is **not a full count**: many real towers are not mapped, and some of these may carry something other than phone signal. No public list gives the number of cell sites per town or province.
+- **On Burias:** 3 towers in San Pascual, as counted by residents and seen on satellite photos (see 3.7), and 1 assumed in Claveria town. OpenStreetMap has none on the island. None has been confirmed by a survey.
+- **Display only:** Only the 4 Burias towers (`src/data/existingTowers.ts`) enter the signal prediction.
+- **Reproducible script:** `scripts/build_regional_towers.py` (`npm run data:towers`). It never fills gaps with made-up towers. Until December 2026 this file held 1,023 invented ones, placed at random around towns.
+- **Own lists:** Viewers can add a **CSV, KML, or GeoJSON** file in the app (`src/map/towerImporter.ts`).
 
 ### 1.3 Parallel GPU RF Compute Architecture
 - **Primary Engine:** Isolated offscreen **WebGPU Compute Shader** (`src/rf/shaders/rfCompute.wgsl`) raymarching the island elevation grid with about one terrain sample every 25 m along each tower-to-pixel path (16 to 280 samples at the default detail, see 3.6) without stalling MapLibre GL JS v6's 3D terrain rendering context.
@@ -136,7 +138,7 @@ When a direct beam is not clear, the app also searches for the lowest tower heig
 **Assumptions to confirm before relying on a path:**
 
 - Each mainland hill has, or can get, a fiber connection. The app only checks the terrain.
-- The mainland routes of the Poblacion and Claveria towers are *likely* routes (nearest hill with a clear view). Operators do not publish them, so they are drawn dotted.
+- The mainland routes of the San Pascual and Claveria towers are *likely* routes (nearest hill with a clear view). Operators do not publish them, so they are drawn dotted.
 - Sharing a town tower needs its operator's agreement and spare capacity.
 - The elevation grid has no reliable tree or building heights. Add canopy height (often 15–25 m for coconut) to the clearance check on site.
 - Availability covers multipath fading only (Vigants-Barnett). Power cuts, equipment faults and wind damage are not included.
@@ -163,7 +165,7 @@ The signal map itself did not change. Only who is counted, and where, did.
 
 - Each tower is solved on its own. A cell belongs to the site with the strongest signal there, if that is at least −100 dBm, the map's "OK" limit. Nobody is counted twice, and the sites add up to the total with usable signal.
 - "Served" follows the UN indicator 9.c.1: people living within range of a signal, whether or not they own a phone.
-- The three San Pascual town towers are one site. They belong to different networks and a Globe phone cannot use a Smart tower, so splitting people between them by signal strength would mean nothing. What each reaches alone is in the JSON export. A new tower likewise only helps customers of the networks that use it.
+- The two San Pascual towers that stand side by side are one site; the mast on the Bolod hill, 0.9 km away, is another. The two belong to different networks and a Globe phone cannot use a Smart tower, so splitting people between them by signal strength would mean nothing. What each reaches alone is in the JSON export. A new tower likewise only helps customers of the networks that use it.
 
 **Busy hour** (`busyHourPeople`). One antenna in 20 MHz gives its users about 20.5 Mbps together when busy (NGMN, *Guidelines for LTE Backhaul Traffic Estimation*, 2011, table 1). Planning 50 kbps per phone user at the busiest hour (Elnashar, *Practical Aspects of LTE Network Design and Deployment*, section V) that is 410 users; the same paper's own method (33 Mbps, 70% loading, 20% peak margin) gives 385. With 91% of residents on a smartphone (Nielsen rural survey, 2025, people aged 10 and over, so high for a whole population) one antenna has room for about 450 residents. 5G is treated as no more efficient than 4G. Not shown for towers already on air, whose equipment is unknown.
 
@@ -217,7 +219,34 @@ The solver also now reads the more detailed island elevation grid (2600 × 2150,
 | High, all signal 6 dB weaker | 1,370 (3.1%) | 1,634 (3.7%) | 264 |
 | High, all signal 6 dB stronger | 5,719 (12.9%) | 8,070 (18.2%) | 2,351 |
 
-Map detail moves the gain by under 6%. A 6 dB error in the signal prediction moves it far more, so a measured drive test is still the best way to firm up these counts. (CPU solver; the app's GPU solver gives the same percentages.)
+Map detail moves the gain by under 6%. A 6 dB error in the signal prediction moves it far more, so a measured drive test is still the best way to firm up these counts. (CPU solver; the app's GPU solver gives the same percentages.) These figures used the old tower positions; 3.7 has the current ones.
+
+### 3.7 Data revision 2026-12-23: where the San Pascual towers really stand
+
+The three San Pascual towers had been placed by guess, in woodland. A resident supplied two satellite photos showing the real ones. Each photo was matched to Esri World Imagery on four landmarks (road bends, roofs, the edge of a clearing). The landmarks agree within 2 m, and the tower bases should be right within about 10 m.
+
+| Tower | Position | Ground | What is known |
+|---|---|---|---|
+| Tall lattice tower | 13.12837° N, 122.97875° E | 47 m | Labeled Globe on the photo |
+| Tall lattice tower, 23 m east of it | 13.12840° N, 122.97897° E | 52 m | Operator **assumed** to be Smart |
+| Slim mast by the road junction | 13.12582° N, 122.98695° E | 105 m | Carries dishes. Operator **not known** |
+
+All three are in Barangay Bolod. The old pins were 0.4 to 0.8 km off. Heights (28, 30 and 25 m), bands and power are still **assumed**. Smart's 850 MHz is on the second lattice tower and the mast gets the standard 1800 MHz setup.
+
+| San Pascual people with usable signal (of 44,449) | Today | With Site Alpha and Site Bravo | More people served |
+|---|---|---|---|
+| Old positions | 2,973 (6.7%) | 4,399 (9.9%) | 1,426 |
+| **Photo positions** | **6,206 (14.0%)** | **7,187 (16.2%)** | **981** |
+
+Most of the rise is in Bolod (23% to 80% of its people) and Terraplin (66% to 99%), because the mast stands on higher ground than any of the old pins. Site Alpha gains fewer people as a result: the mast already reaches part of its area.
+
+Checked against the field reports in 3.1 and 3.2:
+
+- **Laurente:** still nobody with usable signal. Agrees.
+- **San Rafael:** its center still has no signal, but the model now gives usable signal to 13% of its people (it was 1%). Residents report **no service**, so this part is probably too optimistic. The mast may be weaker, lower or aimed elsewhere than assumed. Needs a check on site.
+- **Sea:** weak signal reaches about 24 to 26 km west and north-west (23 to 24 km before), against 16 to 19 km reported on the ferry. Also on the optimistic side.
+
+**Where new towers connect.** The mast sees the mainland hills, Site Alpha and Site Bravo, so both starter sites now connect straight to it and Site Bravo no longer needs a relay. This holds for any mast height from 15 to 30 m (`tests/feedNetwork.test.ts`). It depends on the mast's owner agreeing to share it.
 
 ## 4. External Cross-Validation Protocol
 

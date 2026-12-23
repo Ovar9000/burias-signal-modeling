@@ -8,7 +8,7 @@ export const FEED_STATUS: Record<BackhaulLinkAnalysis['status'], { label: string
   blocked: { label: 'Blocked by a hill', color: 'var(--beam-blocked)' },
 };
 
-/** "the Poblacion town tower", "Balatan hill", "Site Alpha" */
+/** "the San Pascual town tower", "Balatan hill", "Site Alpha" */
 export function nodePhrase(n: FeedNode): string {
   return n.kind === 'existing' ? `the ${n.name}` : n.kind === 'relay' ? 'the relay' : n.shortName;
 }
